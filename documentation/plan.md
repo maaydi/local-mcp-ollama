@@ -81,7 +81,7 @@ There is no standalone constitution for this greenfield project. The architectur
 
 **5.1 — Validate the complete MVP** (REQ-01–REQ-06). Use the pass conditions defined in [Observability and acceptance](./SPECIFICATION.md#observability-and-acceptance).
 
-- [ ] T016 [Plan:5.1] Verify build/type-check and add focused checks in `test/delegation.test.mjs` using fake Ollama: one active slot, shared queue, idempotent retry, parent exclusion, busy/offline behavior, lost acceptance, cancellation/drain, payload limits, incomplete output, and auth denial. Confirm diagnostics omit context and credentials.
+- [x] T016 [Plan:5.1] Verify build/type-check and add focused checks in `test/delegation.test.mjs` using fake Ollama: one active slot, shared queue, idempotent retry, parent exclusion, busy/offline behavior, lost acceptance, cancellation/drain, payload limits, incomplete output, and auth denial. Confirm diagnostics omit context and credentials.
 - [ ] T017 [Plan:5.1] Follow the release checklist in `documentation/README.md` on both IDEs. Confirm two overlapping submissions queue on B, the job is traceable across processes, and B being offline produces an explicit error. Verify raw Ollama is unreachable outside B and only approved context is transferred.
 
 **5.2 — Measure whether offloading helps** (REQ-02, REQ-03). Benchmark the T4 configurations described in [GPU sizing](./ARCHITECTURE.md#routing-and-gpu-sizing).

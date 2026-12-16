@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` to submit and `delegate_status` to check the returned job ID. Use `delegate_workers` for diagnostics. Cancellation is not implemented yet.
+VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` to submit, `delegate_status` to check the returned job ID, and `delegate_cancel` to request cancellation. Use `delegate_workers` for diagnostics.
 
 ## Local development
 
@@ -12,7 +12,7 @@ npm run type-check
 npm test
 ```
 
-The tests build the project, exercise the dispatcher API, and launch the adapter and worker with a local Ollama stand-in and a temporary certificate. They do not verify physical GPU placement.
+The [delegation release checks](../test/delegation.test.mjs) launch two stdio adapters, a dispatcher, and an HTTPS worker with fake Ollama and a temporary certificate. They cover shared queueing, lost acceptance, cancellation and drainage, limits, and payload-free diagnostics. They do not verify live IDE behavior or physical GPU placement.
 
 ## Host B: run Reviewer
 
