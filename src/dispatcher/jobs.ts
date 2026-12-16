@@ -63,7 +63,7 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
   }
 
   return {
-    submit({ request_key, task, context }: DispatcherSubmit) {
+    submit({ request_key, task, context }: DispatcherSubmit, admit?: () => void) {
       maintain();
       const review = { task, context };
       const fingerprint = payloadFingerprint(review);
@@ -74,6 +74,7 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
         }
         return { status: existing.status, replay: true };
       }
+      admit?.();
       if (queue.size >= queueLimit) {
         throw new JobError("QUEUE_FULL", "Reviewer queue is full. Try again after a slot opens.", true);
       }
@@ -130,6 +131,15 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
         maintain();
       }
       return true;
+    },
+    failDispatch(id: string, error: JobError) {
+      const entry = jobs.get(id);
+      if (!entry || (entry.status.state !== "dispatching" && entry.status.state !== "running")) return;
+      finish(entry, {
+        ...entry.status, state: "failed", finished_at: new Date().toISOString(),
+        failure: { code: error.code, message: error.message },
+      }, now());
+      maintain();
     },
     close() {
       clearTimeout(timer);

@@ -1,6 +1,6 @@
 # Local GPU delegation over MCP
 
-**Status:** The [fixed-host proof](./README.md) connects the MCP adapter directly to Reviewer on B. The topology below describes the planned shared-dispatcher MVP, not the current implementation.
+**Status:** The [fixed-host proof](./README.md) still connects the MCP adapter directly to Reviewer on B. The dispatcher can independently queue and route jobs; the IDE cutover shown below is still planned.
 
 ## Decision
 

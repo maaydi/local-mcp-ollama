@@ -39,7 +39,13 @@ app.setErrorHandler((error: unknown, _request, reply) => {
   console.error("Reviewer worker failed to handle a request");
   return reply.code(500).send(new JobError("WORKER_ERROR", "Reviewer worker could not handle the request.").toJSON());
 });
-app.get("/v1/status", async () => jobs.readiness());
+app.get("/v1/status", async () => {
+  const before = jobs.readiness();
+  if (before.state !== "ready") return before;
+  const warm = await ollama.isWarm();
+  const current = jobs.readiness();
+  return { ...current, warm: current.state === "ready" && warm };
+});
 app.post("/v1/jobs", async (request, reply) => {
   const parsed = runRequest.safeParse(request.body);
   if (!parsed.success) throw new JobError("INVALID_INPUT", "Invalid review, agent binding, or input limits.");

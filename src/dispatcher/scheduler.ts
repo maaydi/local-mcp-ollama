@@ -1,0 +1,189 @@
+import type { WorkerBinding } from "../config.js";
+import { JobError, runTimeoutMs, type JobStatus } from "../contracts.js";
+import type { createDispatcherJobs } from "./jobs.js";
+import { controlTimeoutMs, WorkerRejected, workerControl } from "./worker-client.js";
+
+const probeIntervalMs = 5000;
+const failedProbeLimit = 3;
+type Control = typeof workerControl;
+type Readiness = Awaited<ReturnType<Control["probe"]>>;
+type Jobs = Pick<ReturnType<typeof createDispatcherJobs>, "queued" | "beginDispatch" | "recordWorkerStatus" | "failDispatch">;
+interface Assignment {
+  id: string;
+  instance: string;
+  deadline: number;
+  accepted: boolean;
+}
+interface Replica {
+  binding: WorkerBinding;
+  observed: Readiness | undefined;
+  active: Assignment | undefined;
+  quarantinedInstance: string | undefined;
+  failures: number;
+  lastUsed: number;
+}
+
+export function createScheduler(parent: string, inventory: WorkerBinding[], jobs: Jobs, control = workerControl) {
+  const replicas: Replica[] = inventory.filter(({ host_id }) => host_id !== parent).map((binding) => ({
+    binding, observed: undefined, active: undefined, quarantinedInstance: undefined, failures: 0, lastUsed: 0,
+  }));
+  let order = 0;
+  let timer: NodeJS.Timeout | undefined;
+  let cycle: Promise<void> | undefined;
+  let closed = false;
+
+  const matches = ({ binding }: Replica, agent: string, profile: string) =>
+    binding.agent_id === agent && binding.model_profile === profile;
+  const healthy = ({ observed, quarantinedInstance, failures }: Replica) =>
+    observed !== undefined && observed.state !== "draining" && quarantinedInstance === undefined && failures < failedProbeLimit;
+
+  function reportProbeFailure(replica: Replica, code: string) {
+    console.error(JSON.stringify({
+      event: "dispatcher_probe", host_id: replica.binding.host_id, code, failures: replica.failures,
+    }));
+  }
+
+  function unknown(replica: Replica, assignment: Assignment) {
+    replica.quarantinedInstance = assignment.instance;
+    replica.active = undefined;
+    jobs.failDispatch(assignment.id, new JobError("DISPATCH_UNKNOWN",
+      "The worker may have run this job. Check worker logs; the dispatcher will not replay it."));
+  }
+
+  async function refresh(replica: Replica) {
+    let response: Readiness | undefined;
+    try {
+      response = await control.probe(replica.binding);
+    } catch {
+      if (closed) return;
+      replica.failures = Math.min(failedProbeLimit, replica.failures + 1);
+      reportProbeFailure(replica, "WORKER_UNAVAILABLE");
+    }
+    if (closed) return;
+    if (response) {
+      if (response.host_id !== replica.binding.host_id || !matches(replica, response.agent_id, response.model_profile)) {
+        replica.observed = undefined;
+        replica.failures = failedProbeLimit;
+        reportProbeFailure(replica, "WORKER_IDENTITY_MISMATCH");
+        response = undefined;
+      } else {
+        replica.observed = response;
+        replica.failures = 0;
+        if (replica.quarantinedInstance !== response.instance_id) replica.quarantinedInstance = undefined;
+      }
+    }
+    const assignment = replica.active;
+    if (!assignment?.accepted) return;
+    if (response && response.instance_id !== assignment.instance) {
+      unknown(replica, assignment);
+      return;
+    }
+    if (response) {
+      try {
+        const status = await control.status(replica.binding, assignment.id);
+        if (closed) return;
+        record(replica, assignment, status);
+        if (status.state !== "running") return;
+      } catch {
+        if (closed) return;
+        reportProbeFailure(replica, "JOB_STATUS_UNAVAILABLE");
+      }
+    }
+    if (performance.now() >= assignment.deadline) unknown(replica, assignment);
+  }
+
+  function record(replica: Replica, assignment: Assignment, status: JobStatus) {
+    if (status.job_id !== assignment.id || status.host_id !== replica.binding.host_id ||
+        !matches(replica, status.agent_id, status.model_profile)) {
+      throw new JobError("WORKER_PROTOCOL_ERROR", "Job status does not match the assigned worker.");
+    }
+    jobs.recordWorkerStatus(status);
+    if (status.state !== "running") replica.active = undefined;
+  }
+
+  async function dispatch() {
+    const submissions = [];
+    for (const queued of jobs.queued()) {
+      const replica = replicas.filter((candidate) =>
+        matches(candidate, queued.agent_id, queued.model_profile) && healthy(candidate) && candidate.failures === 0 &&
+        candidate.observed?.state === "ready" && !candidate.active,
+      ).sort((a, b) => Number(b.observed?.warm === true) - Number(a.observed?.warm === true) || a.lastUsed - b.lastUsed)[0];
+      if (!replica?.observed) continue;
+      const work = jobs.beginDispatch(queued.job_id);
+      if (!work) continue;
+      const assignment: Assignment = {
+        id: work.job_id, instance: replica.observed.instance_id,
+        deadline: performance.now() + runTimeoutMs + controlTimeoutMs, accepted: false,
+      };
+      replica.active = assignment;
+      replica.lastUsed = ++order;
+      submissions.push(send(replica, assignment, work));
+    }
+    await Promise.all(submissions);
+  }
+
+  async function send(replica: Replica, assignment: Assignment, work: NonNullable<ReturnType<Jobs["beginDispatch"]>>) {
+    try {
+      const status = await control.submit(replica.binding, {
+        ...work, host_id: replica.binding.host_id, instance_id: assignment.instance, run_timeout_ms: runTimeoutMs,
+      });
+      if (closed) return;
+      record(replica, assignment, status);
+      assignment.accepted = true;
+    } catch (error) {
+      if (closed) return;
+      if (error instanceof WorkerRejected) {
+        jobs.failDispatch(assignment.id, error);
+        replica.active = undefined;
+      } else {
+        unknown(replica, assignment);
+      }
+    } finally {
+      // Only a new probe may make a just-used slot selectable again.
+      if (replica.observed?.state === "ready") replica.observed = { ...replica.observed, state: "busy" };
+    }
+  }
+
+  function tick() {
+    if (closed) return Promise.resolve();
+    cycle ??= (async () => {
+      try {
+        await Promise.all(replicas.map(refresh));
+        if (!closed) await dispatch();
+      } finally {
+        cycle = undefined;
+      }
+    })();
+    return cycle;
+  }
+
+  function schedule() {
+    if (!closed && !cycle) void dispatch().catch(reportSchedulerError);
+  }
+
+  function reportSchedulerError() {
+    console.error("Dispatcher scheduler could not finish a scheduling pass");
+  }
+
+  return {
+    admit(agent: string, profile: string) {
+      const eligible = replicas.filter((replica) => matches(replica, agent, profile));
+      if (eligible.length === 0) {
+        throw new JobError("NO_ELIGIBLE_WORKER", "No non-parent worker is configured for this agent and model profile.");
+      }
+      if (!eligible.some(healthy)) {
+        throw new JobError("NO_HEALTHY_WORKER", "No configured worker can currently serve this agent and model profile.", true);
+      }
+    },
+    async start() {
+      timer = setInterval(() => { void tick().catch(reportSchedulerError); }, probeIntervalMs).unref();
+      await tick();
+    },
+    schedule,
+    tick,
+    close() {
+      closed = true;
+      clearInterval(timer);
+    },
+  };
+}

@@ -74,6 +74,7 @@ export const readiness = z.strictObject({
   agent_id: z.literal(agentId),
   model_profile: hostId,
   state: z.enum(["ready", "busy", "draining"]),
+  warm: z.boolean().optional(),
 });
 export const errorSchema = z.strictObject({
   code: z.string(),

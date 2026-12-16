@@ -5,16 +5,20 @@ import { bearerTokenMatches } from "../auth.js";
 import { readDispatcherConfig, type DispatcherConfig } from "../config.js";
 import { dispatcherSubmit, JobError, jobId, statusArgs } from "../contracts.js";
 import { createDispatcherJobs } from "./jobs.js";
+import { createScheduler } from "./scheduler.js";
+import { workerControl } from "./worker-client.js";
 
 const statusQuery = z.strictObject({
   wait_ms: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(statusArgs.shape.wait_ms.unwrap()).optional(),
 });
 const errorStatus = new Map([
   ["INVALID_INPUT", 400], ["NOT_FOUND_OR_EXPIRED", 404], ["CONFLICT", 409], ["QUEUE_FULL", 429],
+  ["NO_ELIGIBLE_WORKER", 503], ["NO_HEALTHY_WORKER", 503],
 ]);
 
-export function createDispatcher(config: DispatcherConfig) {
+export function createDispatcher(config: DispatcherConfig, control = workerControl) {
   const jobs = createDispatcherJobs(config.REVIEWER_MODEL_PROFILE);
+  const scheduler = createScheduler(config.REVIEWER_PARENT_HOST_ID, config.DISPATCHER_WORKERS, jobs, control);
   const app = Fastify({ bodyLimit: 110 * 1024 });
   const authorized = bearerTokenMatches(config.DISPATCHER_TOKEN);
 
@@ -26,7 +30,11 @@ export function createDispatcher(config: DispatcherConfig) {
       return reply.code(403).send(new JobError("FORBIDDEN", "A configured delegation profile is required.").toJSON());
     }
   });
-  app.addHook("onClose", async () => jobs.close());
+  app.addHook("onReady", async () => scheduler.start());
+  app.addHook("onClose", async () => {
+    scheduler.close();
+    jobs.close();
+  });
   app.setErrorHandler((error: unknown, _request, reply) => {
     if (error instanceof JobError) {
       const status = errorStatus.get(error.code);
@@ -45,8 +53,11 @@ export function createDispatcher(config: DispatcherConfig) {
   app.post("/v1/jobs", async (request, reply) => {
     const parsed = dispatcherSubmit.safeParse(request.body);
     if (!parsed.success) throw new JobError("INVALID_INPUT", "Invalid review, agent binding, or input limits.");
-    const { status, replay } = jobs.submit(parsed.data);
+    const submission = parsed.data;
+    const { status, replay } = jobs.submit(submission,
+      () => scheduler.admit(submission.agent_id, config.REVIEWER_MODEL_PROFILE));
     const { job_id, agent_id, state } = status;
+    if (!replay) scheduler.schedule();
     return reply.code(replay ? 200 : 202).send({ job_id, agent_id, state });
   });
   app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {

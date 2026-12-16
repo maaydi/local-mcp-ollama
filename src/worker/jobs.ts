@@ -20,9 +20,10 @@ export function createJobs(host: string, modelProfile: string, model: string, ru
         jobs.delete(id);
         excess--;
       }
-      setInterval(evict, 60_000).unref();
     }
   }
+
+  setInterval(evict, 60_000).unref();
 
   function log(status: JobStatus) {
     console.error(JSON.stringify({

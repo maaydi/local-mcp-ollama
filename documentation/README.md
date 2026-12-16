@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-The fixed-host proof exposes `delegate_reviewer` and `delegate_status` over MCP stdio. The adapter sends work to one authenticated Reviewer worker on host B; that worker uses only its local Ollama. A busy worker rejects new work. Shared scheduling, cancellation, and replicas are not implemented yet.
+The fixed-host proof exposes `delegate_reviewer` and `delegate_status` over MCP stdio. The IDE adapter still sends work directly to one authenticated Reviewer worker on host B; a busy worker rejects new work on that path. The standalone dispatcher can queue and route jobs to configured Reviewer replicas. IDE cutover and cancellation are not implemented yet.
 
 ## Local development
 
@@ -71,11 +71,9 @@ Replace the paths. Omit `NODE_EXTRA_CA_CERTS` if Node already trusts the issuing
 
 Use a unique `request_key` for each new task. While a job is running, poll its existing job ID. If submission reports `DISPATCH_UNKNOWN`, use the returned ID to check status; do not submit again. A repeated key with different text is rejected; replay protection is in-memory and expires.
 
-## Workstation: try the dispatcher queue independently
+## Workstation: run the dispatcher independently
 
-The loopback dispatcher accepts and tracks jobs, but does not yet contact workers. The existing IDE adapter still uses the fixed-host proof. Use synthetic text to test queue admission; without the scheduler, queued jobs fail with `QUEUE_TIMEOUT` after 60 seconds.
-
-After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Replace `DISPATCHER_TOKEN` with a separate random token, generated using the command in the worker setup. Set the profile ID and the operator-approved Reviewer model profile. Start the dispatcher:
+After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, private HTTPS origin, worker bearer token, agent ID, and model profile. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting Node so it trusts the worker certificate. Start the dispatcher:
 
 ```powershell
 node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
@@ -83,7 +81,7 @@ node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
 
 Send requests to `http://127.0.0.1:8765` (or the configured port) with `Authorization: Bearer <dispatcher-token>` and `X-Delegation-Profile: lead` (or the configured profile ID). Send `POST /v1/jobs` with `Content-Type: application/json` and a body such as `{"agent_id":"reviewer","request_key":"demo-1","task":"Review 1 + 1."}`. A new job returns `202`; an identical replay returns `200` and the same job ID. Use `GET /v1/jobs/{job_id}` to read its status; add `?wait_ms=5000` to wait briefly for a terminal state.
 
-The queue holds up to ten jobs for the configured profile. The dispatcher retains up to 100 terminal records for at most 30 minutes. Jobs and replay keys are held only in memory and are lost on restart.
+The dispatcher probes worker readiness every five seconds. It never uses the parent host or substitutes a different model profile. If all matching workers are busy, up to ten jobs can queue for at most 60 seconds. If no eligible worker is configured or none is healthy, submission returns an explicit `503` error. The dispatcher keeps up to 100 terminal records for at most 30 minutes; restart clears jobs and replay keys. If a submission response is lost, the dispatcher currently reports `DISPATCH_UNKNOWN` without replaying the job. Check worker logs before restarting the dedicated worker and Ollama; same-job reconciliation is planned separately.
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)

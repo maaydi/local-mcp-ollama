@@ -1,6 +1,6 @@
 # Local GPU delegation: MVP specification
 
-**Status:** Target MVP contract. The [fixed-host proof](./README.md) implements submit and status directly against one authenticated worker; a busy worker rejects submissions until shared queueing is implemented. See [architecture and deployment boundaries](./ARCHITECTURE.md).
+**Status:** Target MVP contract. The [fixed-host proof](./README.md) still uses one authenticated worker directly and rejects submissions when it is busy. The standalone dispatcher implements shared queueing and worker selection; the IDE adapter is not yet connected to it. See [architecture and deployment boundaries](./ARCHITECTURE.md).
 
 ## Scope and requirements
 
@@ -35,7 +35,7 @@ The launch profile is operator configuration, not an MCP input. It defines the p
 | Caller and service | Method and path | Contract |
 |---|---|---|
 | Adapter to dispatcher, authenticated loopback | `POST /v1/jobs`, `GET /v1/jobs/{job_id}`, `POST /v1/jobs/{job_id}/cancel`, `GET /v1/workers` | Mirrors the MCP operations. The trusted adapter supplies the configured profile identifier and, on submission, the tool's fixed agent ID. The dispatcher validates both. Submit returns HTTP `202` for a new job or `200` for an idempotent replay. |
-| Dispatcher to worker, authenticated private HTTPS | `GET /v1/status` | Readiness, physical host ID, worker instance ID, supported agent/model bindings, and slot usage. Reject workers whose reported host ID does not match the inventory. |
+| Dispatcher to worker, authenticated private HTTPS | `GET /v1/status` | Readiness, physical host ID, worker instance ID, supported agent/model bindings, and slot usage. An idle worker can report `warm` when its configured model is resident. Reject workers whose reported host ID or binding does not match the inventory. |
 | Dispatcher to worker, authenticated private HTTPS | `POST /v1/jobs` | `RunRequest`: dispatcher job ID, agent ID, explicit text/context, pinned model profile, and run time budget. Reject unconfigured agent/model bindings. Reserve the worker slot atomically before starting Ollama. `202` accepts, a repeat of the same job ID and payload returns the existing record, `409` rejects conflicting IDs or a busy/draining worker without starting another run. |
 | Dispatcher to worker, authenticated private HTTPS | `GET /v1/jobs/{job_id}`, `POST /v1/jobs/{job_id}/cancel` | Return job state and a terminal result or safe failure details; report cancellation without implying the worker slot is free. |
 | Worker to Ollama, loopback | `POST /api/chat` | Send the selected agent's approved instructions and the task to its pinned local model with fixed inference limits. Read Ollama's stream internally, bound output and verify the terminal event. Return only the final answer to the dispatcher. Pass no callable tools. |

@@ -24,13 +24,22 @@ export function createOllama(port: number, model: string, instructions: string) 
     });
   }
 
-  async function checkUnloaded() {
-    const response = await fetch(`${origin}/api/ps`, { redirect: "error", signal: AbortSignal.timeout(2000) });
+  async function loadedModels(timeout: number) {
+    const response = await fetch(`${origin}/api/ps`, { redirect: "error", signal: AbortSignal.timeout(timeout) });
     if (!response.ok) throw new Error("Cannot verify local Ollama readiness");
-    const running = z.object({ models: z.array(z.unknown()) }).parse(await response.json());
-    if (running.models.length !== 0) {
+    const { models } = z.object({ models: z.array(z.object({ name: z.string() })) }).parse(await response.json());
+    return models;
+  }
+
+  async function checkUnloaded() {
+    if ((await loadedModels(2000)).length !== 0) {
       throw new Error("Restart the dedicated Ollama instance before starting the Reviewer worker");
     }
+  }
+
+  async function isWarm() {
+    const name = model.slice(model.lastIndexOf("/") + 1).includes(":") ? model : `${model}:latest`;
+    return (await loadedModels(1000)).some((loaded) => loaded.name === model || loaded.name === name);
   }
 
   async function run(body: string) {
@@ -94,5 +103,5 @@ export function createOllama(port: number, model: string, instructions: string) 
     }
   }
 
-  return { prepare, run, checkUnloaded };
+  return { prepare, run, checkUnloaded, isWarm };
 }

@@ -16,6 +16,7 @@ import { createReviewerClient } from "../dist/adapter/proof.js";
 
 const adapter = fileURLToPath(new URL("../dist/adapter/index.js", import.meta.url));
 const worker = fileURLToPath(new URL("../dist/worker/index.js", import.meta.url));
+const dispatcher = fileURLToPath(new URL("../dist/dispatcher/index.js", import.meta.url));
 const config = {
   REVIEWER_WORKER_URL: "https://127.0.0.1:9443",
   REVIEWER_WORKER_HOST_ID: "gpu-b",
@@ -37,15 +38,15 @@ async function connect(t, env = config, options) {
   return client;
 }
 
-function workerEndpoint(child, logs = []) {
+function workerEndpoint(child, logs = [], prefix = "Reviewer worker listening at ") {
   return new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code) => reject(new Error(`Worker exited with ${code}: ${logs.join("\n")}`)));
     const lines = createInterface({ input: child.stderr });
     lines.on("line", (line) => {
       logs.push(line);
-      if (line.startsWith("Reviewer worker listening at ")) {
-        resolve(line.slice("Reviewer worker listening at ".length));
+      if (line.startsWith(prefix)) {
+        resolve(line.slice(prefix.length));
       }
     });
   });
@@ -115,7 +116,7 @@ test("the loopback HTTP worker starts without certificates and still requires it
   assert.equal((await authorized.json()).state, "ready");
 });
 
-test("MCP delegates over authenticated HTTPS to the pinned worker and reads the Ollama result", { timeout: 30_000 }, async (t) => {
+test("both the fixed-host proof and the dispatcher reach the authenticated HTTPS worker", { timeout: 30_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "reviewer-test-"));
   const cert = join(folder, "cert.pem");
   const key = join(folder, "key.pem");
@@ -123,8 +124,11 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
   const gate = new Promise((resolve) => { release = resolve; });
   const received = [];
   let child;
+  let dispatchProcess;
   const fake = createServer(async (req, res) => {
-    if (req.url === "/api/ps" && req.method === "GET") return res.end('{"models":[]}');
+    if (req.url === "/api/ps" && req.method === "GET") {
+      return res.end(JSON.stringify({ models: received.length ? [{ name: "test-model:latest" }] : [] }));
+    }
     if (req.url !== "/api/chat" || req.method !== "POST") {
       res.statusCode = 404;
       return res.end();
@@ -143,6 +147,7 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
   });
   t.after(async () => {
     release();
+    await stopWorker(dispatchProcess);
     await stopWorker(child);
     fake.closeAllConnections();
     if (fake.listening) await new Promise((resolve, reject) => fake.close((error) => error ? reject(error) : resolve()));
@@ -207,11 +212,61 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
   assert.equal("tools" in received[0], false);
   assert.equal(received[0].messages[0].role, "system");
   assert.equal(JSON.parse(received[0].messages[1].content).task, args.task);
+  const warm = await new Promise((resolve, reject) => {
+    const req = request(new URL("/v1/status", endpoint), {
+      ca, headers: { authorization: `Bearer ${config.REVIEWER_TOKEN}` },
+    }, async (res) => {
+      try {
+        assert.equal(res.statusCode, 200);
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve(JSON.parse(Buffer.concat(chunks).toString()).warm);
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.once("error", reject);
+    req.end();
+  });
+  assert.equal(warm, true);
+
+  dispatchProcess = spawn(process.execPath, [dispatcher], {
+    env: {
+      ...process.env, NODE_EXTRA_CA_CERTS: cert, DISPATCHER_PORT: "0", DISPATCHER_PROFILE_ID: "lead",
+      DISPATCHER_TOKEN: config.REVIEWER_TOKEN, REVIEWER_PARENT_HOST_ID: config.REVIEWER_PARENT_HOST_ID,
+      REVIEWER_MODEL_PROFILE: config.REVIEWER_MODEL_PROFILE,
+      DISPATCHER_WORKERS: JSON.stringify([{
+        host_id: config.REVIEWER_WORKER_HOST_ID, url: endpoint, token: config.REVIEWER_TOKEN,
+        agent_id: "reviewer", model_profile: config.REVIEWER_MODEL_PROFILE,
+      }]),
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const dispatcherUrl = await workerEndpoint(dispatchProcess, [], "Dispatcher listening at ");
+  const headers = {
+    authorization: `Bearer ${config.REVIEWER_TOKEN}`, "x-delegation-profile": "lead", "content-type": "application/json",
+  };
+  const accepted = await fetch(`${dispatcherUrl}/v1/jobs`, {
+    method: "POST", headers, body: JSON.stringify({ ...args, agent_id: "reviewer" }),
+  });
+  assert.equal(accepted.status, 202);
+  const dispatched = await accepted.json();
+  let result;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const status = await fetch(`${dispatcherUrl}/v1/jobs/${dispatched.job_id}?wait_ms=5000`, { headers });
+    assert.equal(status.status, 200);
+    result = await status.json();
+    if (result.state === "succeeded" || result.state === "failed") break;
+  }
+  assert.equal(result.state, "succeeded");
+  assert.equal(result.host_id, "gpu-b");
+  assert.deepEqual(result.result, completed.structuredContent.result);
+  assert.equal(received.length, 2);
 
   const oversized = await call("delegate_reviewer", { request_key: "big", task: "x".repeat(8192) });
   assert.equal(oversized.isError, true);
   assert.equal(oversized.structuredContent.code, "INVALID_INPUT");
-  assert.equal(received.length, 1);
+  assert.equal(received.length, 2);
   const incomplete = await call("delegate_reviewer", { request_key: "incomplete", task: "Incomplete stream" });
   const failed = await call("delegate_status", { job_id: incomplete.structuredContent.job_id, wait_ms: 5000 });
   assert.notEqual(failed.isError, true);
@@ -219,7 +274,7 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
   assert.equal(failed.structuredContent.result, undefined);
   const draining = await call("delegate_reviewer", { request_key: "draining", task: "Do not run" });
   assert.equal(draining.structuredContent.code, "NO_HEALTHY_WORKER");
-  assert.equal(received.length, 2);
+  assert.equal(received.length, 3);
   assert.equal(logs.join("\n").includes(args.task), false);
 });
 

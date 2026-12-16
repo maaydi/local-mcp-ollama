@@ -3,10 +3,22 @@ import { hostId } from "./contracts.js";
 
 const token = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 const port = z.string().regex(/^\d{1,5}$/).transform(Number).pipe(z.number().int().min(1).max(65535));
+const listenerPort = z.union([z.literal("0").transform(() => 0), port]);
 const workerUrl = z.url({ protocol: /^https$/ }).refine((value) => {
-  const url = new URL(value);
-  return !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
+  const url = URL.parse(value);
+  return url !== null && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
 });
+const workerInventory = z.array(z.strictObject({
+  host_id: hostId,
+  url: workerUrl,
+  token,
+  agent_id: hostId,
+  model_profile: hostId,
+})).refine((workers) =>
+  new Set(workers.map(({ host_id }) => host_id)).size === workers.length &&
+  new Set(workers.map(({ url }) => URL.parse(url)?.origin)).size === workers.length,
+  "Worker host IDs and HTTPS origins must be unique",
+);
 
 const adapterConfig = z.object({
   REVIEWER_WORKER_URL: workerUrl,
@@ -21,14 +33,24 @@ const adapterConfig = z.object({
 const dispatcherConfig = z.object({
   DISPATCHER_PROFILE_ID: hostId,
   DISPATCHER_TOKEN: token,
-  DISPATCHER_PORT: port.optional(),
+  DISPATCHER_PORT: listenerPort.optional(),
   REVIEWER_MODEL_PROFILE: hostId,
+  REVIEWER_PARENT_HOST_ID: hostId,
+  DISPATCHER_WORKERS: z.string().transform((value, ctx): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      ctx.addIssue({ code: "custom", message: "Expected a JSON worker inventory" });
+      return z.NEVER;
+    }
+  }).pipe(workerInventory),
 });
 const workerFields = {
   REVIEWER_WORKER_HOST_ID: hostId,
   REVIEWER_MODEL_PROFILE: hostId,
   REVIEWER_TOKEN: token,
-  REVIEWER_PORT: z.union([z.literal("0").transform(() => 0), port]).optional(),
+  REVIEWER_PORT: listenerPort.optional(),
   REVIEWER_OLLAMA_PORT: port.optional(),
   REVIEWER_OLLAMA_MODEL: z.string().min(1).refine((name) => !/(?:-cloud$|:cloud$)/i.test(name)),
 };
@@ -50,6 +72,7 @@ const workerConfig = z.discriminatedUnion("REVIEWER_TRANSPORT", [
 ]);
 export type AdapterConfig = z.infer<typeof adapterConfig>;
 export type DispatcherConfig = z.infer<typeof dispatcherConfig>;
+export type WorkerBinding = DispatcherConfig["DISPATCHER_WORKERS"][number];
 
 function parse<S extends z.ZodType>(schema: S, env: NodeJS.ProcessEnv): z.infer<S> {
   const result = schema.safeParse(env);

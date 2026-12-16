@@ -9,6 +9,16 @@ const config = {
   DISPATCHER_TOKEN: "test-dispatcher-token-test-dispatcher-token",
   DISPATCHER_PORT: 0,
   REVIEWER_MODEL_PROFILE: "fast",
+  REVIEWER_PARENT_HOST_ID: "gpu-a",
+  DISPATCHER_WORKERS: [{
+    host_id: "gpu-b", agent_id: "reviewer", model_profile: "fast",
+    url: "https://reviewer.example.invalid", token: "synthetic-token",
+  }],
+};
+const busyWorker = {
+  async probe({ host_id, agent_id, model_profile }) {
+    return { host_id, agent_id, model_profile, instance_id: randomUUID(), state: "busy" };
+  },
 };
 const headers = {
   authorization: `Bearer ${config.DISPATCHER_TOKEN}`,
@@ -19,7 +29,7 @@ const review = { agent_id: "reviewer", request_key: "first", task: "Review this 
 
 test("the loopback dispatcher authenticates before admission and shares one bounded queue", async (t) => {
   const messages = t.mock.method(console, "error", () => {});
-  const { app, jobs, listen } = createDispatcher(config);
+  const { app, jobs, listen } = createDispatcher(config, busyWorker);
   t.after(() => app.close());
   const base = await listen();
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -84,7 +94,7 @@ test("the loopback dispatcher authenticates before admission and shares one boun
 
 test("status wait returns a completed result without leaking input or changing the job ID", async (t) => {
   t.mock.method(console, "error", () => {});
-  const { app, jobs } = createDispatcher(config);
+  const { app, jobs } = createDispatcher(config, busyWorker);
   t.after(() => app.close());
   const { job_id } = jobs.submit(review).status;
   const path = `/v1/jobs/${job_id}`;
@@ -105,6 +115,24 @@ test("status wait returns a completed result without leaking input or changing t
   assert.ok(!Object.hasOwn(status, "task"));
   assert.notEqual(status.submitted_at, result.submitted_at);
   assert.equal(jobs.submit(review).status.state, "succeeded");
+});
+
+test("admission distinguishes no eligible binding from an eligible but unavailable worker", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const matching = config.DISPATCHER_WORKERS[0];
+  for (const [worker, code] of [
+    [{ ...matching, host_id: config.REVIEWER_PARENT_HOST_ID }, "NO_ELIGIBLE_WORKER"],
+    [matching, "NO_HEALTHY_WORKER"],
+  ]) {
+    const { app, jobs } = createDispatcher({ ...config, DISPATCHER_WORKERS: [worker] }, {
+      async probe() { throw new Error("Offline"); },
+    });
+    t.after(() => app.close());
+    const response = await app.inject({ method: "POST", url: "/v1/jobs", headers, payload: review });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.json().code, code);
+    assert.deepEqual(jobs.queued(), []);
+  }
 });
 
 function workerResult(id) {
