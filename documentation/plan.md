@@ -60,7 +60,7 @@ There is no standalone constitution for this greenfield project. The architectur
 
 - [x] T008 [US1] [Plan:3.1] Register `delegate_reviewer` and `delegate_status` in `src/adapter/tools.ts` using standard MCP tool calls over stdio. Bind the tool to Reviewer; return a job ID at submission and use structured status with a text fallback. Send logs to stderr only.
 - [x] T009 [US1] [Plan:3.1] Wire `src/adapter/proof.ts` directly to B's authenticated worker API using the fixed B identity. Use the same job ID for status or reconciliation; do not automatically resubmit after an uncertain worker response.
-- [ ] T010 [US1] [Plan:3.1] Describe and run the first demo using `.github/agents/lead.agent.md` and `documentation/README.md`. Select Lead, send a benign excerpt, inspect the MCP call and result in the same chat, and correlate the job ID with B's log and per-host GPU telemetry. Confirm no delegated call reached A.
+- [x] T010 [US1] [Plan:3.1] Describe and run the first demo using `.github/agents/lead.agent.md` and `documentation/README.md`. Select Lead, send a benign excerpt, inspect the MCP call and result in the same chat, and correlate the job ID with B's log and per-host GPU telemetry. Confirm no delegated call reached A.
 
 **Milestone 1:** Stop here for feedback if a single fixed Reviewer is enough for the demo. This does not meet the full shared-queue, cancellation, or IntelliJ acceptance requirements.
 
