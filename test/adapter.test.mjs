@@ -23,6 +23,11 @@ const config = {
   REVIEWER_MODEL_PROFILE: "fast",
   REVIEWER_TOKEN: "test-token-test-token-test-token-test-token",
 };
+const workerEnv = {
+  ...process.env, ...config, REVIEWER_OLLAMA_MODEL: "test-model", REVIEWER_PORT: "0",
+  REVIEWER_BIND_HOST: "127.0.0.1", REVIEWER_TRANSPORT: undefined,
+  REVIEWER_TLS_KEY: undefined, REVIEWER_TLS_CERT: undefined,
+};
 
 async function connect(t, env = config, options) {
   const client = new Client({ name: "adapter-test", version: "1.0.0" }, options);
@@ -30,6 +35,28 @@ async function connect(t, env = config, options) {
   t.after(() => client.close());
   await client.connect(transport);
   return client;
+}
+
+function workerEndpoint(child, logs = []) {
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`Worker exited with ${code}: ${logs.join("\n")}`)));
+    const lines = createInterface({ input: child.stderr });
+    lines.on("line", (line) => {
+      logs.push(line);
+      if (line.startsWith("Reviewer worker listening at ")) {
+        resolve(line.slice("Reviewer worker listening at ".length));
+      }
+    });
+  });
+}
+
+async function stopWorker(child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, "exit");
+    child.kill();
+    await exited;
+  }
 }
 
 for (const mode of ["legacy", "modern"]) {
@@ -44,6 +71,49 @@ for (const mode of ["legacy", "modern"]) {
     assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_reviewer", "delegate_status"]);
   });
 }
+
+test("the Reviewer worker only allows certificate-free HTTP on loopback when explicitly enabled", () => {
+  for (const [env, invalidField] of [
+    [workerEnv, "REVIEWER_TLS_CERT"],
+    [{ ...workerEnv, REVIEWER_TRANSPORT: "http", REVIEWER_BIND_HOST: "192.0.2.20" }, "REVIEWER_BIND_HOST"],
+  ]) {
+    assert.throws(() => execFileSync(process.execPath, [worker], { env, stdio: "pipe", timeout: 5000 }), (error) => {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr.toString(), new RegExp(`Missing or invalid configuration: .*${invalidField}`));
+      return true;
+    });
+  }
+});
+
+test("the loopback HTTP worker starts without certificates and still requires its bearer token", { timeout: 10_000 }, async (t) => {
+  const fake = createServer((req, res) => {
+    if (req.url === "/api/ps" && req.method === "GET") return res.end('{"models":[]}');
+    res.statusCode = 404;
+    res.end();
+  });
+  let child;
+  t.after(async () => {
+    await stopWorker(child);
+    fake.closeAllConnections();
+    if (fake.listening) await new Promise((resolve, reject) => fake.close((error) => error ? reject(error) : resolve()));
+  });
+  fake.listen(0, "127.0.0.1");
+  await once(fake, "listening");
+
+  child = spawn(process.execPath, [worker], {
+    env: { ...workerEnv, REVIEWER_TRANSPORT: "http", REVIEWER_OLLAMA_PORT: String(fake.address().port) },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const endpoint = await workerEndpoint(child);
+  assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const url = new URL("/v1/status", endpoint);
+  const unauthorized = await fetch(url);
+  assert.equal(unauthorized.status, 401);
+  assert.equal((await unauthorized.json()).code, "UNAUTHORIZED");
+  const authorized = await fetch(url, { headers: { authorization: `Bearer ${config.REVIEWER_TOKEN}` } });
+  assert.equal(authorized.status, 200);
+  assert.equal((await authorized.json()).state, "ready");
+});
 
 test("MCP delegates over authenticated HTTPS to the pinned worker and reads the Ollama result", { timeout: 30_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "reviewer-test-"));
@@ -73,11 +143,7 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
   });
   t.after(async () => {
     release();
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, "exit");
-      child.kill();
-      await exited;
-    }
+    await stopWorker(child);
     fake.closeAllConnections();
     if (fake.listening) await new Promise((resolve, reject) => fake.close((error) => error ? reject(error) : resolve()));
     await rm(folder, { force: true, recursive: true });
@@ -94,24 +160,13 @@ test("MCP delegates over authenticated HTTPS to the pinned worker and reads the 
 
   child = spawn(process.execPath, [worker], {
     env: {
-      ...process.env, ...config, REVIEWER_OLLAMA_MODEL: "test-model", REVIEWER_PORT: "0",
-      REVIEWER_OLLAMA_PORT: String(fake.address().port), REVIEWER_BIND_HOST: "127.0.0.1",
+      ...workerEnv, REVIEWER_OLLAMA_PORT: String(fake.address().port),
       REVIEWER_TLS_KEY: key, REVIEWER_TLS_CERT: cert,
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
   const logs = [];
-  const endpoint = await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code) => reject(new Error(`Worker exited with ${code}: ${logs.join("\n")}`)));
-    const lines = createInterface({ input: child.stderr });
-    lines.on("line", (line) => {
-      logs.push(line);
-      if (line.startsWith("Reviewer worker listening at ")) {
-        resolve(line.slice("Reviewer worker listening at ".length));
-      }
-    });
-  });
+  const endpoint = await workerEndpoint(child, logs);
 
   const ca = await readFile(cert);
   const unauthorized = await new Promise((resolve, reject) => {

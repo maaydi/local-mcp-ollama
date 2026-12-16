@@ -27,9 +27,21 @@ node --env-file=config\local\worker.env dist\worker\index.js
 
 The worker refuses to start if its dedicated Ollama already has a model loaded. If inference fails without a confirmed completion, the worker stops accepting new work. Investigate Ollama locally, then restart the dedicated Ollama instance and the worker. Restarting the worker clears in-memory jobs and idempotency records.
 
+### Optional: run behind an HTTPS tunnel on B
+
+When ngrok runs on the same host as the worker, it can terminate public HTTPS without any worker certificate files. In `worker.env`, set `REVIEWER_TRANSPORT=http` and `REVIEWER_BIND_HOST=127.0.0.1`. Remove `REVIEWER_TLS_CERT` and `REVIEWER_TLS_KEY` entirely, and keep `REVIEWER_TOKEN`. Without an explicit `http` setting, the worker defaults to HTTPS and requires both TLS files.
+
+Start the worker as above. Tunnel the worker port, not Ollama:
+
+```powershell
+ngrok http http://127.0.0.1:9443 --inspect=false --traffic-policy-file=reviewer-policy.yml
+```
+
+Configure the policy to [allow only the workstation's public egress IPs](https://ngrok.com/docs/gateway/traffic-policy/actions/restrict-ips). The worker still requires the bearer token. Do not send sensitive excerpts if ngrok must not see them; use the private HTTPS setup instead.
+
 ## Workstation: configure Lead to use Reviewer
 
-Build the project. Copy [the adapter example](../config/adapter.env.example) into ignored `config/local/adapter.env`. Use the same token, worker ID, and model profile as B. Set the private HTTPS URL for B and the distinct parent host ID for A.
+Build the project. Copy [the adapter example](../config/adapter.env.example) into ignored `config/local/adapter.env`. Use the same token, worker ID, and model profile as B. Set `REVIEWER_WORKER_URL` to B's private HTTPS origin or the tunnel's public HTTPS origin, with no API path. Set the distinct parent host ID for A.
 
 In VS Code, register a local command MCP server in your **user** configuration. Launch Node directly so npm's output cannot enter the MCP protocol stream:
 

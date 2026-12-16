@@ -7,14 +7,19 @@ import { createJobs } from "./jobs.js";
 import { createOllama } from "./ollama.js";
 
 const config = readWorkerConfig();
-const [key, cert, instructions] = await Promise.all([
-  readFile(config.REVIEWER_TLS_KEY), readFile(config.REVIEWER_TLS_CERT),
+const [instructions, tls] = await Promise.all([
   readFile(new URL("../../config/agents/reviewer.md", import.meta.url), "utf8"),
+  config.REVIEWER_TRANSPORT === "https"
+    ? Promise.all([readFile(config.REVIEWER_TLS_KEY), readFile(config.REVIEWER_TLS_CERT)])
+    : undefined,
 ]);
 const ollama = createOllama(config.REVIEWER_OLLAMA_PORT ?? 11434, config.REVIEWER_OLLAMA_MODEL, instructions);
 await ollama.checkUnloaded();
 const jobs = createJobs(config.REVIEWER_WORKER_HOST_ID, config.REVIEWER_MODEL_PROFILE, config.REVIEWER_OLLAMA_MODEL, ollama);
-const app = Fastify({ https: { key, cert }, bodyLimit: 110 * 1024 });
+const app = Fastify({
+  ...(tls && { https: { key: tls[0], cert: tls[1] } }),
+  bodyLimit: 110 * 1024,
+});
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const expected = digest(`Bearer ${config.REVIEWER_TOKEN}`);
 
