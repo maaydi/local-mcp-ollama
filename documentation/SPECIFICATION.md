@@ -1,6 +1,6 @@
 # Local GPU delegation: MVP specification
 
-**Status:** Proposed. See [architecture and deployment boundaries](./ARCHITECTURE.md).
+**Status:** Target MVP contract. The [fixed-host proof](./README.md) implements submit and status directly against one authenticated worker; a busy worker rejects submissions until shared queueing is implemented. See [architecture and deployment boundaries](./ARCHITECTURE.md).
 
 ## Scope and requirements
 

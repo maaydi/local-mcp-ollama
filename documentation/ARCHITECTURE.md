@@ -1,6 +1,6 @@
 # Local GPU delegation over MCP
 
-**Status:** Proposed greenfield architecture. No software is deployed or configured by this document.
+**Status:** The [fixed-host proof](./README.md) connects the MCP adapter directly to Reviewer on B. The topology below describes the planned shared-dispatcher MVP, not the current implementation.
 
 ## Decision
 

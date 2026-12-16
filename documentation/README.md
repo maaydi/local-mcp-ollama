@@ -1,10 +1,10 @@
 # Local MCP Ollama
 
-The project currently provides a minimal MCP adapter that answers protocol requests over stdio. **It does not expose delegation tools, contact Ollama, or start HTTP services yet.**
+The fixed-host proof exposes `delegate_reviewer` and `delegate_status` over MCP stdio. The adapter sends work to one authenticated Reviewer worker on host B; that worker uses only its local Ollama. A busy worker rejects new work. Shared scheduling, cancellation, and replicas are not implemented yet.
 
 ## Local development
 
-Use Node.js 24 LTS and npm. From the project root:
+Use Node.js 24 LTS, npm, and OpenSSL for the HTTPS integration test. The test uses OpenSSL on `PATH`, Git for Windows' bundled OpenSSL in its default location, or the executable specified by `OPENSSL_BIN`. From the project root:
 
 ```powershell
 npm ci
@@ -12,7 +12,52 @@ npm run type-check
 npm test
 ```
 
-The test builds the adapter and launches it as an MCP client would. For an IDE or MCP inspector, use `node` as the command and pass the absolute path to the built `dist/adapter/index.js` as its argument. Launch Node directly so npm's output does not enter the MCP protocol stream. The adapter will wait for MCP input and has no tools to invoke at this stage.
+The test builds and launches the adapter and worker. It uses a local Ollama stand-in and a temporary certificate; it does not verify physical GPU placement.
+
+## Host B: run Reviewer
+
+1. Confirm A and B are different physical hosts and Lead's model provider points to A if you want Lead inference there. Workstation and GPU host A need not be the same machine.
+2. On B, stop any tunnel exposing raw Ollama. Keep a **dedicated** Ollama instance bound to `127.0.0.1:11434`, set `OLLAMA_NO_CLOUD=1` and `OLLAMA_NUM_PARALLEL=1` in its service environment, and install a local model. Do not send other inference traffic to this instance. Verify the model fits the target GPU/context with `ollama ps` and `nvidia-smi`, then restart the dedicated Ollama so no model is loaded before starting the worker.
+3. Give B a TLS certificate whose SAN matches the private DNS name or IP used by the adapter. Restrict its listener to the private LAN/VPN interface and limit access to the workstation. Generate a shared token with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`; do not paste it in chat or commit it.
+4. Build the project on B with `npm ci` and `npm run build`. Copy [the worker example](../config/worker.env.example) into ignored `config/local/worker.env`. Replace the IP, model, TLS paths, and token with real values.
+
+```powershell
+node --env-file=config\local\worker.env dist\worker\index.js
+```
+
+The worker refuses to start if its dedicated Ollama already has a model loaded. If inference fails without a confirmed completion, the worker stops accepting new work. Investigate Ollama locally, then restart the dedicated Ollama instance and the worker. Restarting the worker clears in-memory jobs and idempotency records.
+
+## Workstation: configure Lead to use Reviewer
+
+Build the project. Copy [the adapter example](../config/adapter.env.example) into ignored `config/local/adapter.env`. Use the same token, worker ID, and model profile as B. Set the private HTTPS URL for B and the distinct parent host ID for A.
+
+In VS Code, register a local command MCP server in your **user** configuration. Launch Node directly so npm's output cannot enter the MCP protocol stream:
+
+```json
+{
+  "servers": {
+    "local-reviewer": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "--env-file=C:\\path\\to\\local-mcp-ollama\\config\\local\\adapter.env",
+        "C:\\path\\to\\local-mcp-ollama\\dist\\adapter\\index.js"
+      ],
+      "env": {
+        "NODE_EXTRA_CA_CERTS": "C:\\path\\to\\private-ca.pem"
+      }
+    }
+  }
+}
+```
+
+Replace the paths. Omit `NODE_EXTRA_CA_CERTS` if Node already trusts the issuing CA. Do not disable certificate validation.
+
+1. Select **Lead** in VS Code chat and enable `delegate_reviewer` and `delegate_status` in its tools. For this check, do not use a native subagent.
+2. Ask: “Use `delegate_reviewer` to review only this benign excerpt. Use `delegate_status` with the returned job ID and summarize the result here.”
+3. Verify both MCP calls, match the job ID and host ID in B's stderr log, and check GPU activity on B. Confirm no delegated inference ran on A. IntelliJ can register the same stdio command; verify its actual tool calls independently.
+
+Use a unique `request_key` for each new task. While a job is running, poll its existing job ID. If submission reports `DISPATCH_UNKNOWN`, use the returned ID to check status; do not submit again. A repeated key with different text is rejected; replay protection is in-memory and expires.
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)

@@ -1,0 +1,57 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import Fastify from "fastify";
+import { readWorkerConfig } from "../config.js";
+import { jobId, JobError, runRequest } from "../contracts.js";
+import { createJobs } from "./jobs.js";
+import { createOllama } from "./ollama.js";
+
+const config = readWorkerConfig();
+const [key, cert, instructions] = await Promise.all([
+  readFile(config.REVIEWER_TLS_KEY), readFile(config.REVIEWER_TLS_CERT),
+  readFile(new URL("../../config/agents/reviewer.md", import.meta.url), "utf8"),
+]);
+const ollama = createOllama(config.REVIEWER_OLLAMA_PORT ?? 11434, config.REVIEWER_OLLAMA_MODEL, instructions);
+await ollama.checkUnloaded();
+const jobs = createJobs(config.REVIEWER_WORKER_HOST_ID, config.REVIEWER_MODEL_PROFILE, config.REVIEWER_OLLAMA_MODEL, ollama);
+const app = Fastify({ https: { key, cert }, bodyLimit: 110 * 1024 });
+const digest = (value: string) => createHash("sha256").update(value).digest();
+const expected = digest(`Bearer ${config.REVIEWER_TOKEN}`);
+
+app.addHook("onRequest", async (request, reply) => {
+  if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected)) {
+    return reply.code(401).send(new JobError("UNAUTHORIZED", "Valid worker credentials are required.").toJSON());
+  }
+});
+app.setErrorHandler((error: unknown, _request, reply) => {
+  if (error instanceof JobError) {
+    const status = error.code === "INVALID_INPUT" ? 400 : error.code === "NO_HEALTHY_WORKER" ? 503 : 409;
+    return reply.code(status).send(error.toJSON());
+  }
+  if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number" &&
+      error.statusCode >= 400 && error.statusCode < 500) {
+    return reply.code(error.statusCode).send(new JobError("INVALID_INPUT", "Invalid worker request.").toJSON());
+  }
+  console.error("Reviewer worker failed to handle a request");
+  return reply.code(500).send(new JobError("WORKER_ERROR", "Reviewer worker could not handle the request.").toJSON());
+});
+app.get("/v1/status", async () => jobs.readiness());
+app.post("/v1/jobs", async (request, reply) => {
+  const parsed = runRequest.safeParse(request.body);
+  if (!parsed.success) throw new JobError("INVALID_INPUT", "Invalid review, agent binding, or input limits.");
+  const { status, replay } = jobs.submit(parsed.data);
+  return reply.code(replay ? 200 : 202).send(status);
+});
+app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {
+  const id = jobId.safeParse(request.params.job_id);
+  if (!id.success) throw new JobError("INVALID_INPUT", "Invalid job ID.");
+  const fingerprint = request.headers["x-reviewer-payload"];
+  if (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) {
+    throw new JobError("INVALID_INPUT", "Invalid reconciliation fingerprint.");
+  }
+  const status = jobs.status(id.data, fingerprint);
+  return status ?? reply.code(404).send(new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.").toJSON());
+});
+
+const address = await app.listen({ host: config.REVIEWER_BIND_HOST, port: config.REVIEWER_PORT ?? 9443 });
+console.error(`Reviewer worker listening at ${address}`);

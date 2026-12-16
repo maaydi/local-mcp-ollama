@@ -39,27 +39,27 @@ There is no standalone constitution for this greenfield project. The architectur
 **1.1 — Scaffold and verify prerequisites** (REQ-01, REQ-06). From the [architecture](./ARCHITECTURE.md), capture the exact IDE/harness versions, host identities, private network path, and local Ollama requirements before wiring real calls.
 
 - [x] T001 [Plan:1.1] Scaffold `package.json`, `package-lock.json`, `tsconfig.json`, and `.gitignore`; add build, type-check, and test scripts and exclude local secrets.
-- [ ] T002 [Plan:1.1] Document the A/B preflight in `documentation/README.md`: identify physical hosts, confirm the Lead provider points at A, verify B's Ollama model and GPU residency, and confirm raw Ollama is not publicly reachable. Record prerequisite gaps rather than substituting a cloud or same-host run.
+- [x] T002 [Plan:1.1] Document the A/B preflight in `documentation/README.md`: identify physical hosts, confirm the Lead provider points at A, verify B's Ollama model and GPU residency, and confirm raw Ollama is not publicly reachable. Record prerequisite gaps rather than substituting a cloud or same-host run.
 
 ### Phase 2 — Foundations
 
 **2.1 — Share contracts and fail-closed configuration** (REQ-02, REQ-04, REQ-05). Use the [MCP and service contracts](./SPECIFICATION.md#service-communication). Keep the operator's host/model binding outside of MCP arguments.
 
-- [ ] T003 [Plan:2.1] Define and validate MCP arguments, job states, safe errors, and worker request/response DTOs in `src/contracts.ts`; reject unknown input properties and enforce byte and excerpt limits.
-- [ ] T004 [Plan:2.1] Parse static operator profiles in `src/config.ts` and document placeholders in `config/example.json`. Reject missing or conflicting host identities, unknown bindings, insecure worker endpoints, and parent-host targets.
+- [x] T003 [Plan:2.1] Define and validate the fixed-host proof's MCP arguments, job states, safe errors, and worker request/response DTOs in `src/contracts.ts`; reject unknown input properties and enforce byte and excerpt limits.
+- [x] T004 [Plan:2.1] Parse the fixed-host operator configuration in `src/config.ts` and document placeholders in `config/adapter.env.example` and `config/worker.env.example`. Reject missing or conflicting host identities, unknown bindings, insecure worker endpoints, and parent-host targets.
 
 **2.2 — Build the Reviewer worker** (REQ-02, REQ-03, REQ-04, REQ-05, REQ-06). Implement the [worker API and inference boundaries](./SPECIFICATION.md#service-communication) without adding model-controlled tools.
 
-- [ ] T005 [Plan:2.2] Store approved role instructions in `config/agents/reviewer.md`; implement streaming NDJSON handling in `src/worker/ollama.ts`, with loopback-only Ollama, pinned local model, context/output limits, and terminal-event validation.
+- [x] T005 [Plan:2.2] Store role instructions in `config/agents/reviewer.md`; implement streaming NDJSON handling in `src/worker/ollama.ts`, with loopback-only Ollama, pinned local model, context/output limits, and terminal-event validation.
 - [ ] T006 [Plan:2.2] Implement authenticated readiness, submit, status, and cancel routes in `src/worker/index.ts`. Return logical host and worker instance identities; validate the agent/model binding before allocating a slot.
-- [ ] T007 [Plan:2.2] Implement atomic slot reservation, job-ID idempotency, deadlines, and draining in `src/worker/jobs.ts`. Hold the slot while inference drains; leave ambiguous or restarted workers unavailable until cleared.
+- [x] T007 [Plan:2.2] Implement atomic slot reservation, job-ID idempotency, deadlines, and draining in `src/worker/jobs.ts`. Hold the slot while inference drains; leave ambiguous or restarted workers unavailable until cleared.
 
 ### Phase 3 — US1: Prove one remote Reviewer call
 
 **3.1 — Run Lead → Reviewer on B** (REQ-01, REQ-02, REQ-04, REQ-06). Use the [IDE integration instructions](./ARCHITECTURE.md#ide-integration). A temporary proof launcher pins B and checks that B is not A; B remains the authority for the GPU slot. No shared queue is promised in this phase.
 
-- [ ] T008 [US1] [Plan:3.1] Register `delegate_reviewer` and `delegate_status` in `src/adapter/tools.ts` using standard MCP tool calls over stdio. Bind the tool to Reviewer; return a job ID at submission and use structured status with a text fallback. Send logs to stderr only.
-- [ ] T009 [US1] [Plan:3.1] Wire `src/adapter/proof.ts` directly to B's authenticated worker API using the fixed B identity. Use the same job ID for status or reconciliation; do not automatically resubmit after an uncertain worker response.
+- [x] T008 [US1] [Plan:3.1] Register `delegate_reviewer` and `delegate_status` in `src/adapter/tools.ts` using standard MCP tool calls over stdio. Bind the tool to Reviewer; return a job ID at submission and use structured status with a text fallback. Send logs to stderr only.
+- [x] T009 [US1] [Plan:3.1] Wire `src/adapter/proof.ts` directly to B's authenticated worker API using the fixed B identity. Use the same job ID for status or reconciliation; do not automatically resubmit after an uncertain worker response.
 - [ ] T010 [US1] [Plan:3.1] Describe and run the first demo using `.github/agents/lead.agent.md` and `documentation/README.md`. Select Lead, send a benign excerpt, inspect the MCP call and result in the same chat, and correlate the job ID with B's log and per-host GPU telemetry. Confirm no delegated call reached A.
 
 **Milestone 1:** Stop here for feedback if a single fixed Reviewer is enough for the demo. This does not meet the full shared-queue, cancellation, or IntelliJ acceptance requirements.
@@ -95,7 +95,7 @@ There is no standalone constitution for this greenfield project. The architectur
 ```text
 package.json, package-lock.json, tsconfig.json
 .github/agents/lead.agent.md       # VS Code Lead definition
-config/example.json               # non-secret operator placeholders
+config/*.env.example              # non-secret operator placeholders
 config/agents/reviewer.md         # worker role instructions
 src/contracts.ts, src/config.ts
 src/adapter/                     # stdio MCP server
