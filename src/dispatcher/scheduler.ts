@@ -1,5 +1,5 @@
 import type { WorkerBinding } from "../config.js";
-import { JobError, runTimeoutMs, type JobStatus } from "../contracts.js";
+import { JobError, runTimeoutMs, type JobStatus, type WorkersStatus } from "../contracts.js";
 import type { createDispatcherJobs } from "./jobs.js";
 import { controlTimeoutMs, WorkerRejected, workerControl } from "./worker-client.js";
 
@@ -24,9 +24,10 @@ interface Replica {
 }
 
 export function createScheduler(parent: string, inventory: WorkerBinding[], jobs: Jobs, control = workerControl) {
-  const replicas: Replica[] = inventory.filter(({ host_id }) => host_id !== parent).map((binding) => ({
+  const configured: Replica[] = inventory.map((binding) => ({
     binding, observed: undefined, active: undefined, quarantinedInstance: undefined, failures: 0, lastUsed: 0,
   }));
+  const replicas = configured.filter(({ binding }) => binding.host_id !== parent);
   let order = 0;
   let timer: NodeJS.Timeout | undefined;
   let cycle: Promise<void> | undefined;
@@ -166,6 +167,22 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
   }
 
   return {
+    workers(): WorkersStatus {
+      return {
+        workers: configured.map(({ binding, observed, active, failures, quarantinedInstance }) => {
+          const parent_excluded = binding.host_id === parent;
+          const offline = !observed || failures >= failedProbeLimit;
+          const reserved = active !== undefined || quarantinedInstance !== undefined;
+          const busy = reserved || (!offline && observed.state === "busy");
+          const state = parent_excluded ? "excluded" : quarantinedInstance ? "draining" :
+            offline ? "offline" : observed.state === "draining" ? "draining" : busy ? "busy" : "ready";
+          return {
+            host_id: binding.host_id, agent_ids: [binding.agent_id], state, active: busy ? 1 : 0,
+            slots: 1, parent_excluded,
+          };
+        }),
+      };
+    },
     admit(agent: string, profile: string) {
       const eligible = replicas.filter((replica) => matches(replica, agent, profile));
       if (eligible.length === 0) {

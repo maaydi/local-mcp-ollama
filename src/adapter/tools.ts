@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { agentId, JobError, jobId, jobStatus, statusArgs, submitArgs } from "../contracts.js";
-import type { createReviewerClient } from "./proof.js";
+import { dispatcherJobStatus, dispatcherSubmission, JobError, statusArgs, submitArgs, workersStatus } from "../contracts.js";
+import type { createDispatcherClient } from "./dispatcher-client.js";
 
 function success<T extends Record<string, unknown>>(value: T) {
   return { structuredContent: value, content: [{ type: "text" as const, text: JSON.stringify(value) }] };
@@ -9,36 +9,41 @@ function success<T extends Record<string, unknown>>(value: T) {
 
 function failure(error: unknown) {
   if (!(error instanceof JobError)) throw error;
-  const details = {
-    ...error.toJSON(),
-    ...(error.uncertainJobId && { job_id: error.uncertainJobId }),
-  };
-  return { ...success(details), isError: true };
+  return { ...success(error.toJSON()), isError: true };
 }
 
-export function registerReviewerTools(server: McpServer, reviewer: ReturnType<typeof createReviewerClient>) {
+export function registerReviewerTools(server: McpServer, dispatcher: ReturnType<typeof createDispatcherClient>) {
   server.registerTool("delegate_reviewer", {
-    description: "Submit an advisory review to Reviewer on its dedicated GPU host. Send only authorized context. Use a unique request_key for each new request; use delegate_status to check the returned job ID.",
+    description: "Queue an advisory review for Reviewer on a configured non-parent GPU host. Send only authorized context. Use a unique request_key for each new request; use delegate_status to check the returned job ID.",
     inputSchema: submitArgs,
-    outputSchema: z.strictObject({
-      job_id: jobId, agent_id: z.literal(agentId), state: z.enum(["running", "succeeded", "failed"]),
-    }),
-  }, async (args) => {
+    outputSchema: dispatcherSubmission,
+  }, async (args, context) => {
     try {
-      const { job_id, agent_id, state } = await reviewer.submit(args);
-      return success({ job_id, agent_id, state });
+      return success(await dispatcher.submit(args, context.mcpReq.signal));
     } catch (error) {
       return failure(error);
     }
   });
 
   server.registerTool("delegate_status", {
-    description: "Get the state or result of an existing Reviewer job. If it is running, check this same job ID later rather than resubmitting.",
+    description: "Get the state or result of an existing Reviewer job. If it is not terminal, check this same job ID later rather than resubmitting.",
     inputSchema: statusArgs,
-    outputSchema: jobStatus,
+    outputSchema: dispatcherJobStatus,
   }, async ({ job_id, wait_ms }, context) => {
     try {
-      return success(await reviewer.status(job_id, wait_ms, context.mcpReq.signal));
+      return success(await dispatcher.status(job_id, wait_ms, context.mcpReq.signal));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool("delegate_workers", {
+    description: "Show logical worker IDs, readiness, and slot usage for the configured delegation profile.",
+    inputSchema: z.strictObject({}),
+    outputSchema: workersStatus,
+  }, async (_args, context) => {
+    try {
+      return success(await dispatcher.workers(context.mcpReq.signal));
     } catch (error) {
       return failure(error);
     }

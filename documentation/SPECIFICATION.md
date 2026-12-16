@@ -1,6 +1,6 @@
 # Local GPU delegation: MVP specification
 
-**Status:** Target MVP contract. The [fixed-host proof](./README.md) still uses one authenticated worker directly and rejects submissions when it is busy. The standalone dispatcher implements shared queueing and worker selection; the IDE adapter is not yet connected to it. See [architecture and deployment boundaries](./ARCHITECTURE.md).
+**Status:** The [IDE adapter](./README.md) uses the shared dispatcher for submission, status, and worker diagnostics. This specification also describes planned cancellation and same-worker reconciliation. See [architecture and deployment boundaries](./ARCHITECTURE.md).
 
 ## Scope and requirements
 
@@ -24,7 +24,7 @@ Use standard MCP tool calls over `stdio`. Submission is asynchronous at the appl
 | `delegate_reviewer` | `request_key` (opaque 1–64 character idempotency key); `task` (nonempty review request); optional `context` (approved `{label, text}` items) | `{job_id, agent_id, state}`. This tool is bound to `reviewer`. Repeating the same key and payload within the profile, agent, and retention period returns the original job ID and current state. Same key with different content returns `CONFLICT`. |
 | `delegate_status` | `job_id`; optional `wait_ms` (0–5000, default 0) | `{job_id, agent_id, state, host_id?, model_profile, model?, submitted_at, started_at?, finished_at?, result?, failure?}`. Include `result: {text, truncated}` only on `succeeded` and `failure: {code, message}` only on `failed`. A nonterminal response means the client may check later; it does not mean submission failed. |
 | `delegate_cancel` | `job_id` | `{job_id, state}`. Idempotent: a terminal status is returned unchanged. `cancel_requested` is not confirmation inference stopped. |
-| `delegate_workers` | None | `{workers: [{host_id, state, agent_ids, active, slots, parent_excluded}]}`. Return logical IDs and readiness, never addresses or credentials. This diagnostic tool is not needed in Lead's normal tool set. |
+| `delegate_workers` | None | `{workers: [{host_id, state, agent_ids, active, slots, parent_excluded}]}`. State is `ready`, `busy`, `draining`, `offline`, or `excluded`. An inventory entry for the parent is shown as `excluded` and is never probed. `active` counts reserved slots, including an uncertain assignment. Return logical IDs and readiness, never addresses or credentials. This diagnostic tool is not needed in Lead's normal tool set. |
 
 `job_id` is an opaque server-generated UUID. Timestamps are UTC ISO 8601. Use JSON schemas, return structured output plus a short text representation for client compatibility, and set MCP `isError` for rejected tool operations. A valid status response for a **failed job** still returns the job record, not a tool-level error. Examples of tool errors: `INVALID_INPUT`, `CONFLICT`, `DISPATCHER_UNAVAILABLE`, `NO_ELIGIBLE_WORKER`, `NO_HEALTHY_WORKER`, `QUEUE_FULL`, and `NOT_FOUND_OR_EXPIRED`. Use `{code, message, retryable}` for tool errors; do not expose upstream stack traces.
 

@@ -1,20 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { agentId, JobError, payloadFingerprint, type DispatcherSubmit, type JobStatus } from "../contracts.js";
+import { agentId, JobError, payloadFingerprint, type DispatcherJobStatus, type DispatcherSubmit, type JobStatus } from "../contracts.js";
 
 const queueLimit = 10;
 const queueTimeoutMs = 60_000;
 const retentionLimit = 100;
 const retentionMs = 30 * 60_000;
 
-type JobFields = Pick<JobStatus, "job_id" | "agent_id" | "model_profile" | "submitted_at">;
-type QueueFailure = Omit<Extract<JobStatus, { state: "failed" }>, "host_id" | "model" | "started_at">;
-type DispatcherStatus = (JobFields & { state: "queued" | "dispatching" }) | JobStatus | QueueFailure;
-type TerminalStatus = Extract<DispatcherStatus, { state: "succeeded" | "failed" }>;
+type TerminalStatus = Extract<DispatcherJobStatus, { state: "succeeded" | "failed" }>;
 type Review = Pick<DispatcherSubmit, "task" | "context">;
 interface Entry {
   requestKey: string;
   fingerprint: string;
-  status: DispatcherStatus;
+  status: DispatcherJobStatus;
 }
 
 export function createDispatcherJobs(modelProfile: string, now = () => performance.now()) {
@@ -24,7 +21,7 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
   const terminal = new Map<Entry, number>();
   let timer: NodeJS.Timeout | undefined;
 
-  function log(status: DispatcherStatus) {
+  function log(status: DispatcherJobStatus) {
     console.error(JSON.stringify({
       event: "dispatcher_job", job_id: status.job_id, agent_id: status.agent_id,
       state: status.state, ...("host_id" in status && { host_id: status.host_id, model: status.model }),

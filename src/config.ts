@@ -21,15 +21,13 @@ const workerInventory = z.array(z.strictObject({
 );
 
 const adapterConfig = z.object({
-  REVIEWER_WORKER_URL: workerUrl,
-  REVIEWER_WORKER_HOST_ID: hostId,
-  REVIEWER_PARENT_HOST_ID: hostId,
-  REVIEWER_MODEL_PROFILE: hostId,
-  REVIEWER_TOKEN: token,
-}).refine(
-  (config) => config.REVIEWER_PARENT_HOST_ID !== config.REVIEWER_WORKER_HOST_ID,
-  { path: ["REVIEWER_WORKER_HOST_ID"], message: "Must not match the parent host" },
-);
+  DISPATCHER_URL: z.url().transform((value) => new URL(value)).refine((url) =>
+    url.protocol === "http:" && url.hostname === "127.0.0.1" &&
+    !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash,
+  ).transform((url) => url.origin),
+  DISPATCHER_PROFILE_ID: hostId,
+  DISPATCHER_TOKEN: token,
+});
 const dispatcherConfig = z.object({
   DISPATCHER_PROFILE_ID: hostId,
   DISPATCHER_TOKEN: token,

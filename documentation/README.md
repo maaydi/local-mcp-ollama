@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-The fixed-host proof exposes `delegate_reviewer` and `delegate_status` over MCP stdio. The IDE adapter still sends work directly to one authenticated Reviewer worker on host B; a busy worker rejects new work on that path. The standalone dispatcher can queue and route jobs to configured Reviewer replicas. IDE cutover and cancellation are not implemented yet.
+VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` to submit and `delegate_status` to check the returned job ID. Use `delegate_workers` for diagnostics. Cancellation is not implemented yet.
 
 ## Local development
 
@@ -18,7 +18,7 @@ The tests build the project, exercise the dispatcher API, and launch the adapter
 
 1. Confirm A and B are different physical hosts and Lead's model provider points to A if you want Lead inference there. Workstation and GPU host A need not be the same machine.
 2. On B, stop any tunnel exposing raw Ollama. Keep a **dedicated** Ollama instance bound to `127.0.0.1:11434`, set `OLLAMA_NO_CLOUD=1` and `OLLAMA_NUM_PARALLEL=1` in its service environment, and install a local model. Do not send other inference traffic to this instance. Verify the model fits the target GPU/context with `ollama ps` and `nvidia-smi`, then restart the dedicated Ollama so no model is loaded before starting the worker.
-3. Give B a TLS certificate whose SAN matches the private DNS name or IP used by the adapter. Restrict its listener to the private LAN/VPN interface and limit access to the workstation. Generate a shared token with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`; do not paste it in chat or commit it.
+3. Give B a TLS certificate whose SAN matches the private DNS name or IP used by the dispatcher. Restrict its listener to the private LAN/VPN interface and limit access to the workstation. Generate a worker token with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`; do not paste it in chat or commit it.
 4. Build the project on B with `npm ci` and `npm run build`. Copy [the worker example](../config/worker.env.example) into ignored `config/local/worker.env`. Replace the IP, model, TLS paths, and token with real values.
 
 ```powershell
@@ -39,9 +39,19 @@ ngrok http http://127.0.0.1:9443 --inspect=false --traffic-policy-file=reviewer-
 
 Configure the policy to [allow only the workstation's public egress IPs](https://ngrok.com/docs/gateway/traffic-policy/actions/restrict-ips). The worker still requires the bearer token. Do not send sensitive excerpts if ngrok must not see them; use the private HTTPS setup instead.
 
-## Workstation: configure Lead to use Reviewer
+## Workstation: start one dispatcher
 
-Build the project. Copy [the adapter example](../config/adapter.env.example) into ignored `config/local/adapter.env`. Use the same token, worker ID, and model profile as B. Set `REVIEWER_WORKER_URL` to B's private HTTPS origin or the tunnel's public HTTPS origin, with no API path. Set the distinct parent host ID for A.
+After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, HTTPS origin, worker bearer token, agent ID, and model profile. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting the dispatcher so it trusts the worker certificate. Do not disable certificate validation.
+
+```powershell
+node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
+```
+
+Keep this single process running independently of both IDEs. The dispatcher probes worker readiness every five seconds. It never uses the parent host or substitutes a different model profile. If all matching workers are busy, up to ten jobs can queue for at most 60 seconds. If no eligible worker is configured or none is healthy, submission returns an explicit error. The dispatcher keeps up to 100 terminal records for at most 30 minutes; restart clears jobs and replay keys.
+
+## Workstation: point both IDEs at the dispatcher
+
+Copy [the adapter example](../config/adapter.env.example) into ignored `config/local/adapter.env`. Point `DISPATCHER_URL` to `http://127.0.0.1:8765` (or the configured dispatcher port), and match `DISPATCHER_PROFILE_ID` and `DISPATCHER_TOKEN` to the dispatcher. Existing fixed-host setups must replace their old adapter settings; worker credentials, worker addresses, and worker certificate trust now belong to the dispatcher, not either IDE's adapter.
 
 In VS Code, register a local command MCP server in your **user** configuration. Launch Node directly so npm's output cannot enter the MCP protocol stream:
 
@@ -54,34 +64,20 @@ In VS Code, register a local command MCP server in your **user** configuration. 
       "args": [
         "--env-file=C:\\path\\to\\local-mcp-ollama\\config\\local\\adapter.env",
         "C:\\path\\to\\local-mcp-ollama\\dist\\adapter\\index.js"
-      ],
-      "env": {
-        "NODE_EXTRA_CA_CERTS": "C:\\path\\to\\private-ca.pem"
-      }
+      ]
     }
   }
 }
 ```
 
-Replace the paths. Omit `NODE_EXTRA_CA_CERTS` if Node already trusts the issuing CA. Do not disable certificate validation.
+Replace the paths. In IntelliJ with GitHub Copilot, open MCP tool configuration from Copilot Chat's Agent mode and add the same stdio command and arguments. Both adapters must use the same local dispatcher URL and profile to share jobs.
 
 1. Select **Lead** in VS Code chat and enable `delegate_reviewer` and `delegate_status` in its tools. For this check, do not use a native subagent.
 2. Ask: “Use `delegate_reviewer` to review only this benign excerpt. Use `delegate_status` with the returned job ID and summarize the result here.”
-3. Verify both MCP calls, match the job ID and host ID in B's stderr log, and check GPU activity on B. Confirm no delegated inference ran on A. IntelliJ can register the same stdio command; verify its actual tool calls independently.
+3. Verify both MCP calls, match the job ID across the dispatcher and B's stderr logs, and check GPU activity on B. Confirm no delegated inference ran on A. From IntelliJ, check the same job ID, then submit an overlapping review: with one Reviewer slot, one runs and one queues.
+4. If placement or admission looks wrong, call `delegate_workers` to see logical host IDs, readiness, slot counts, and parent exclusion. The tool does not return addresses or credentials.
 
-Use a unique `request_key` for each new task. While a job is running, poll its existing job ID. If submission reports `DISPATCH_UNKNOWN`, use the returned ID to check status; do not submit again. A repeated key with different text is rejected; replay protection is in-memory and expires.
-
-## Workstation: run the dispatcher independently
-
-After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, private HTTPS origin, worker bearer token, agent ID, and model profile. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting Node so it trusts the worker certificate. Start the dispatcher:
-
-```powershell
-node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
-```
-
-Send requests to `http://127.0.0.1:8765` (or the configured port) with `Authorization: Bearer <dispatcher-token>` and `X-Delegation-Profile: lead` (or the configured profile ID). Send `POST /v1/jobs` with `Content-Type: application/json` and a body such as `{"agent_id":"reviewer","request_key":"demo-1","task":"Review 1 + 1."}`. A new job returns `202`; an identical replay returns `200` and the same job ID. Use `GET /v1/jobs/{job_id}` to read its status; add `?wait_ms=5000` to wait briefly for a terminal state.
-
-The dispatcher probes worker readiness every five seconds. It never uses the parent host or substitutes a different model profile. If all matching workers are busy, up to ten jobs can queue for at most 60 seconds. If no eligible worker is configured or none is healthy, submission returns an explicit `503` error. The dispatcher keeps up to 100 terminal records for at most 30 minutes; restart clears jobs and replay keys. If a submission response is lost, the dispatcher currently reports `DISPATCH_UNKNOWN` without replaying the job. Check worker logs before restarting the dedicated worker and Ollama; same-job reconciliation is planned separately.
+Use a unique `request_key` for each new task and poll its existing job ID until terminal. If the adapter loses the submit response and the same dispatcher is still running, retry with the **same key and payload** to recover the job ID. Do not retry automatically across a dispatcher restart. If status reports `DISPATCH_UNKNOWN`, the worker may have run the job; the dispatcher does not replay it. Check worker logs before submitting again. Same-job worker reconciliation is planned separately.
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)

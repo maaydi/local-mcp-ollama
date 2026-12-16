@@ -12,17 +12,20 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { createReviewerClient } from "../dist/adapter/proof.js";
 
 const adapter = fileURLToPath(new URL("../dist/adapter/index.js", import.meta.url));
 const worker = fileURLToPath(new URL("../dist/worker/index.js", import.meta.url));
 const dispatcher = fileURLToPath(new URL("../dist/dispatcher/index.js", import.meta.url));
 const config = {
-  REVIEWER_WORKER_URL: "https://127.0.0.1:9443",
   REVIEWER_WORKER_HOST_ID: "gpu-b",
   REVIEWER_PARENT_HOST_ID: "gpu-a",
   REVIEWER_MODEL_PROFILE: "fast",
   REVIEWER_TOKEN: "test-token-test-token-test-token-test-token",
+};
+const adapterEnv = {
+  DISPATCHER_URL: "http://127.0.0.1:8765",
+  DISPATCHER_PROFILE_ID: "lead",
+  DISPATCHER_TOKEN: "dispatcher-token-dispatcher-token-test",
 };
 const workerEnv = {
   ...process.env, ...config, REVIEWER_OLLAMA_MODEL: "test-model", REVIEWER_PORT: "0",
@@ -30,7 +33,7 @@ const workerEnv = {
   REVIEWER_TLS_KEY: undefined, REVIEWER_TLS_CERT: undefined,
 };
 
-async function connect(t, env = config, options) {
+async function connect(t, env = adapterEnv, options) {
   const client = new Client({ name: "adapter-test", version: "1.0.0" }, options);
   const transport = new StdioClientTransport({ command: process.execPath, args: [adapter], env });
   t.after(() => client.close());
@@ -62,16 +65,27 @@ async function stopWorker(child) {
 
 for (const mode of ["legacy", "modern"]) {
   test(`MCP adapter accepts a ${mode} stdio handshake`, { timeout: 10_000 }, async (t) => {
-    const client = await connect(t, config,
+    const client = await connect(t, adapterEnv,
       mode === "modern" ? { versionNegotiation: { mode: "auto" } } : undefined,
     );
 
     assert.equal(client.getServerVersion()?.name, "local-mcp-ollama");
     assert.equal(client.getDiscoverResult() !== undefined, mode === "modern");
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_reviewer", "delegate_status"]);
+    assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_reviewer", "delegate_status", "delegate_workers"]);
   });
 }
+
+test("the adapter refuses a non-loopback dispatcher endpoint", () => {
+  assert.throws(() => execFileSync(process.execPath, [adapter], {
+    env: { ...process.env, ...adapterEnv, DISPATCHER_URL: "http://192.0.2.1:8765" },
+    stdio: "pipe", timeout: 5000,
+  }), (error) => {
+    assert.equal(error.status, 1);
+    assert.match(error.stderr.toString(), /Missing or invalid configuration: DISPATCHER_URL/);
+    return true;
+  });
+});
 
 test("the Reviewer worker only allows certificate-free HTTP on loopback when explicitly enabled", () => {
   for (const [env, invalidField] of [
@@ -116,12 +130,14 @@ test("the loopback HTTP worker starts without certificates and still requires it
   assert.equal((await authorized.json()).state, "ready");
 });
 
-test("both the fixed-host proof and the dispatcher reach the authenticated HTTPS worker", { timeout: 30_000 }, async (t) => {
+test("two MCP adapters share one dispatcher queue and get results from the authenticated HTTPS worker", { timeout: 35_000 }, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "reviewer-test-"));
   const cert = join(folder, "cert.pem");
   const key = join(folder, "key.pem");
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
   const received = [];
   let child;
   let dispatchProcess;
@@ -137,6 +153,7 @@ test("both the fixed-host proof and the dispatcher reach the authenticated HTTPS
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     received.push(body);
+    markStarted();
     await gate;
     res.setHeader("content-type", "application/x-ndjson");
     if (JSON.parse(body.messages[1].content).task === "Incomplete stream") {
@@ -184,139 +201,78 @@ test("both the fixed-host proof and the dispatcher reach the authenticated HTTPS
   });
   assert.equal(unauthorized, 401);
 
-  const env = { ...config, REVIEWER_WORKER_URL: endpoint, NODE_EXTRA_CA_CERTS: cert };
-  const client = await connect(t, env);
-  const wrongHost = await connect(t, { ...env, REVIEWER_WORKER_HOST_ID: "gpu-other" });
-  const call = (name, args, via = client) => via.callTool({ name, arguments: args });
-  const args = { request_key: "first", task: "Review this benign excerpt", context: [{ label: "example", text: "return 42;" }] };
-  const rejected = await call("delegate_reviewer", args, wrongHost);
-  assert.equal(rejected.isError, true);
-  assert.equal(rejected.structuredContent.code, "NO_ELIGIBLE_WORKER");
-  assert.equal(received.length, 0);
-
-  const initial = await call("delegate_reviewer", args);
-  assert.equal(initial.structuredContent.state, "running");
-  const id = initial.structuredContent.job_id;
-  assert.equal((await call("delegate_reviewer", args)).structuredContent.job_id, id);
-  assert.equal((await call("delegate_reviewer", { ...args, task: "different" })).structuredContent.code, "CONFLICT");
-  assert.equal((await call("delegate_reviewer", { ...args, request_key: "busy" })).structuredContent.code, "WORKER_BUSY");
-  assert.equal((await call("delegate_status", { job_id: id })).structuredContent.state, "running");
-
-  release();
-  const completed = await call("delegate_status", { job_id: id, wait_ms: 5000 });
-  assert.equal(completed.structuredContent.host_id, "gpu-b");
-  assert.equal(completed.structuredContent.state, "succeeded");
-  assert.deepEqual(completed.structuredContent.result, { text: "Review complete.", truncated: false });
-  assert.equal(received.length, 1);
-  assert.equal(received[0].model, "test-model");
-  assert.equal("tools" in received[0], false);
-  assert.equal(received[0].messages[0].role, "system");
-  assert.equal(JSON.parse(received[0].messages[1].content).task, args.task);
-  const warm = await new Promise((resolve, reject) => {
-    const req = request(new URL("/v1/status", endpoint), {
-      ca, headers: { authorization: `Bearer ${config.REVIEWER_TOKEN}` },
-    }, async (res) => {
-      try {
-        assert.equal(res.statusCode, 200);
-        const chunks = [];
-        for await (const chunk of res) chunks.push(chunk);
-        resolve(JSON.parse(Buffer.concat(chunks).toString()).warm);
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.once("error", reject);
-    req.end();
-  });
-  assert.equal(warm, true);
-
   dispatchProcess = spawn(process.execPath, [dispatcher], {
     env: {
-      ...process.env, NODE_EXTRA_CA_CERTS: cert, DISPATCHER_PORT: "0", DISPATCHER_PROFILE_ID: "lead",
-      DISPATCHER_TOKEN: config.REVIEWER_TOKEN, REVIEWER_PARENT_HOST_ID: config.REVIEWER_PARENT_HOST_ID,
+      ...process.env, ...adapterEnv, NODE_EXTRA_CA_CERTS: cert, DISPATCHER_PORT: "0",
+      REVIEWER_PARENT_HOST_ID: config.REVIEWER_PARENT_HOST_ID,
       REVIEWER_MODEL_PROFILE: config.REVIEWER_MODEL_PROFILE,
-      DISPATCHER_WORKERS: JSON.stringify([{
-        host_id: config.REVIEWER_WORKER_HOST_ID, url: endpoint, token: config.REVIEWER_TOKEN,
-        agent_id: "reviewer", model_profile: config.REVIEWER_MODEL_PROFILE,
-      }]),
+      DISPATCHER_WORKERS: JSON.stringify([
+        {
+          host_id: config.REVIEWER_WORKER_HOST_ID, url: endpoint, token: config.REVIEWER_TOKEN,
+          agent_id: "reviewer", model_profile: config.REVIEWER_MODEL_PROFILE,
+        },
+        {
+          host_id: config.REVIEWER_PARENT_HOST_ID, url: "https://127.0.0.1:1", token: config.REVIEWER_TOKEN,
+          agent_id: "reviewer", model_profile: config.REVIEWER_MODEL_PROFILE,
+        },
+      ]),
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
   const dispatcherUrl = await workerEndpoint(dispatchProcess, [], "Dispatcher listening at ");
-  const headers = {
-    authorization: `Bearer ${config.REVIEWER_TOKEN}`, "x-delegation-profile": "lead", "content-type": "application/json",
-  };
-  const accepted = await fetch(`${dispatcherUrl}/v1/jobs`, {
-    method: "POST", headers, body: JSON.stringify({ ...args, agent_id: "reviewer" }),
-  });
-  assert.equal(accepted.status, 202);
-  const dispatched = await accepted.json();
-  let result;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const status = await fetch(`${dispatcherUrl}/v1/jobs/${dispatched.job_id}?wait_ms=5000`, { headers });
-    assert.equal(status.status, 200);
-    result = await status.json();
-    if (result.state === "succeeded" || result.state === "failed") break;
-  }
-  assert.equal(result.state, "succeeded");
-  assert.equal(result.host_id, "gpu-b");
-  assert.deepEqual(result.result, completed.structuredContent.result);
-  assert.equal(received.length, 2);
+  const env = { ...adapterEnv, DISPATCHER_URL: dispatcherUrl };
+  const client = await connect(t, env);
+  const second = await connect(t, env, { versionNegotiation: { mode: "auto" } });
+  const denied = await connect(t, { ...env, DISPATCHER_TOKEN: config.REVIEWER_TOKEN });
+  const call = (name, args, via = client) => via.callTool({ name, ...(args && { arguments: args }) });
+  const unauthorizedTool = await call("delegate_workers", undefined, denied);
+  assert.equal(unauthorizedTool.isError, true);
+  assert.equal(unauthorizedTool.structuredContent.code, "UNAUTHORIZED");
+  assert.deepEqual((await call("delegate_workers")).structuredContent.workers, [
+    { host_id: "gpu-b", state: "ready", agent_ids: ["reviewer"], active: 0, slots: 1, parent_excluded: false },
+    { host_id: "gpu-a", state: "excluded", agent_ids: ["reviewer"], active: 0, slots: 1, parent_excluded: true },
+  ]);
 
-  const oversized = await call("delegate_reviewer", { request_key: "big", task: "x".repeat(8192) });
-  assert.equal(oversized.isError, true);
-  assert.equal(oversized.structuredContent.code, "INVALID_INPUT");
-  assert.equal(received.length, 2);
-  const incomplete = await call("delegate_reviewer", { request_key: "incomplete", task: "Incomplete stream" });
-  const failed = await call("delegate_status", { job_id: incomplete.structuredContent.job_id, wait_ms: 5000 });
+  const args = { request_key: "first", task: "Review this benign excerpt", context: [{ label: "example", text: "return 42;" }] };
+  const initial = await call("delegate_reviewer", args);
+  assert.equal(initial.structuredContent.state, "queued");
+  const id = initial.structuredContent.job_id;
+  assert.deepEqual(JSON.parse(initial.content[0].text), initial.structuredContent);
+  await started;
+  assert.equal((await call("delegate_reviewer", args, second)).structuredContent.job_id, id);
+  assert.equal((await call("delegate_reviewer", { ...args, task: "different" }, second)).structuredContent.code, "CONFLICT");
+  const queued = await call("delegate_reviewer", { request_key: "second", task: "Incomplete stream" }, second);
+  const queuedId = queued.structuredContent.job_id;
+  assert.equal((await call("delegate_status", { job_id: queuedId })).structuredContent.state, "queued");
+  assert.equal((await call("delegate_workers")).structuredContent.workers[0].active, 1);
+  assert.equal(received.length, 1);
+
+  release();
+  async function terminal(job_id, via) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const response = await call("delegate_status", { job_id, wait_ms: 5000 }, via);
+      assert.notEqual(response.isError, true);
+      if (["succeeded", "failed"].includes(response.structuredContent.state)) return response;
+    }
+    assert.fail(`Job ${job_id} did not finish in time`);
+  }
+  const completed = await terminal(id, second);
+  assert.equal(completed.structuredContent.host_id, "gpu-b");
+  assert.deepEqual(completed.structuredContent.result, { text: "Review complete.", truncated: false });
+  assert.equal(received[0].model, "test-model");
+  assert.equal("tools" in received[0], false);
+  assert.equal(received[0].messages[0].role, "system");
+  assert.equal(JSON.parse(received[0].messages[1].content).task, args.task);
+  const failed = await terminal(queuedId, client);
   assert.notEqual(failed.isError, true);
   assert.equal(failed.structuredContent.failure.code, "OLLAMA_ERROR");
   assert.equal(failed.structuredContent.result, undefined);
   const draining = await call("delegate_reviewer", { request_key: "draining", task: "Do not run" });
   assert.equal(draining.structuredContent.code, "NO_HEALTHY_WORKER");
-  assert.equal(received.length, 3);
+  assert.equal(received.length, 2);
   assert.equal(logs.join("\n").includes(args.task), false);
-});
-
-test("lost submission is reconciled on the same worker without another POST", async (t) => {
-  let submitted;
-  let attempts = 0;
-  let uncertain = false;
-  const workerState = {
-    host_id: "gpu-b", agent_id: "reviewer", model_profile: "fast", state: "ready",
-    instance_id: "c516278a-518e-43e4-8c8a-602458dad6a3",
-  };
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(url.origin, config.REVIEWER_WORKER_URL);
-    if (url.pathname === "/v1/status") return Response.json(workerState);
-    if (options.method === "POST") {
-      submitted = JSON.parse(options.body);
-      assert.equal(submitted.instance_id, workerState.instance_id);
-      attempts++;
-      throw new TypeError("Connection closed after acceptance");
-    }
-    assert.equal(url.pathname, `/v1/jobs/${submitted.job_id}`);
-    assert.match(options.headers["x-reviewer-payload"], /^[a-f0-9]{64}$/);
-    if (uncertain) {
-      return Response.json({
-        code: "NOT_FOUND_OR_EXPIRED", message: "Job not present", retryable: false,
-      }, { status: 404 });
-    }
-    const now = new Date().toISOString();
-    return Response.json({
-      job_id: submitted.job_id, host_id: "gpu-b", agent_id: "reviewer", model_profile: "fast",
-      model: "test-model", state: "running", submitted_at: now, started_at: now,
-    });
-  });
-  const reviewer = createReviewerClient(config);
-  const args = { request_key: "lost-ack", task: "Review this example" };
-  assert.equal((await reviewer.submit(args)).job_id, submitted.job_id);
-  assert.equal(attempts, 1);
-  uncertain = true;
-  await assert.rejects(reviewer.submit({ ...args, request_key: "another" }), (error) => {
-    assert.equal(error.code, "DISPATCH_UNKNOWN");
-    assert.equal(error.uncertainJobId, submitted.job_id);
-    return true;
-  });
-  assert.equal(attempts, 2);
+  await stopWorker(dispatchProcess);
+  const unavailable = await call("delegate_status", { job_id: id });
+  assert.equal(unavailable.isError, true);
+  assert.equal(unavailable.structuredContent.code, "DISPATCHER_UNAVAILABLE");
 });

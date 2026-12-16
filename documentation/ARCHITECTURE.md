@@ -1,6 +1,6 @@
 # Local GPU delegation over MCP
 
-**Status:** The [fixed-host proof](./README.md) still connects the MCP adapter directly to Reviewer on B. The dispatcher can independently queue and route jobs; the IDE cutover shown below is still planned.
+**Status:** IDE adapters connect to the [shared dispatcher](./README.md), which queues and routes Reviewer jobs. Cancellation and same-worker reconciliation are still planned.
 
 ## Decision
 

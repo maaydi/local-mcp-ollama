@@ -46,27 +46,53 @@ export function payloadFingerprint({ task, context }: Pick<RunRequest, "task" | 
   return createHash("sha256").update(JSON.stringify([task, excerpts])).digest("hex");
 }
 
-const jobFields = {
+const dispatcherJobFields = {
   job_id: jobId,
   agent_id: z.literal(agentId),
-  host_id: hostId,
   model_profile: hostId,
-  model: z.string().min(1),
   submitted_at: z.iso.datetime(),
+};
+const executionFields = {
+  host_id: hostId,
+  model: z.string().min(1),
   started_at: z.iso.datetime(),
 };
-export const jobStatus = z.discriminatedUnion("state", [
-  z.strictObject({ ...jobFields, state: z.literal("running") }),
+const jobFields = { ...dispatcherJobFields, ...executionFields };
+const running = z.strictObject({ ...jobFields, state: z.literal("running") });
+const succeeded = z.strictObject({
+  ...jobFields, state: z.literal("succeeded"), finished_at: z.iso.datetime(),
+  result: z.strictObject({ text: z.string(), truncated: z.boolean() }),
+});
+const failureFields = {
+  state: z.literal("failed"), finished_at: z.iso.datetime(),
+  failure: z.strictObject({ code: z.string(), message: z.string() }),
+};
+export const jobStatus = z.discriminatedUnion("state", [running, succeeded, z.strictObject({ ...jobFields, ...failureFields })]);
+export type JobStatus = z.infer<typeof jobStatus>;
+
+export const dispatcherJobStatus = z.discriminatedUnion("state", [
+  z.strictObject({ ...dispatcherJobFields, state: z.enum(["queued", "dispatching"]) }),
+  running,
+  succeeded,
   z.strictObject({
-    ...jobFields, state: z.literal("succeeded"), finished_at: z.iso.datetime(),
-    result: z.strictObject({ text: z.string(), truncated: z.boolean() }),
-  }),
-  z.strictObject({
-    ...jobFields, state: z.literal("failed"), finished_at: z.iso.datetime(),
-    failure: z.strictObject({ code: z.string(), message: z.string() }),
+    ...dispatcherJobFields, ...z.object(executionFields).partial().shape, ...failureFields,
   }),
 ]);
-export type JobStatus = z.infer<typeof jobStatus>;
+export type DispatcherJobStatus = z.infer<typeof dispatcherJobStatus>;
+export const dispatcherSubmission = z.strictObject({
+  job_id: jobId, agent_id: z.literal(agentId), state: z.enum(["queued", "dispatching", "running", "succeeded", "failed"]),
+});
+export const workersStatus = z.strictObject({
+  workers: z.array(z.strictObject({
+    host_id: hostId,
+    state: z.enum(["ready", "busy", "draining", "offline", "excluded"]),
+    agent_ids: z.array(hostId),
+    active: z.number().int().min(0).max(1),
+    slots: z.literal(1),
+    parent_excluded: z.boolean(),
+  })),
+});
+export type WorkersStatus = z.infer<typeof workersStatus>;
 
 export const readiness = z.strictObject({
   host_id: hostId,
@@ -87,7 +113,6 @@ export class JobError extends Error {
     readonly code: string,
     message: string,
     readonly retryable = false,
-    readonly uncertainJobId?: string,
   ) {
     super(message);
   }

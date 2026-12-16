@@ -74,6 +74,7 @@ export function createDispatcher(config: DispatcherConfig, control = workerContr
       if (reply.raw.destroyed) return reply;
     }
   });
+  app.get("/v1/workers", async () => scheduler.workers());
   const listen = () => app.listen({ host: "127.0.0.1", port: config.DISPATCHER_PORT ?? 8765 });
   return { app, jobs, listen };
 }
