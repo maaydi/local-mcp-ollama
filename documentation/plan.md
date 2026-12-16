@@ -51,7 +51,7 @@ There is no standalone constitution for this greenfield project. The architectur
 **2.2 — Build the Reviewer worker** (REQ-02, REQ-03, REQ-04, REQ-05, REQ-06). Implement the [worker API and inference boundaries](./SPECIFICATION.md#service-communication) without adding model-controlled tools.
 
 - [x] T005 [Plan:2.2] Store role instructions in `config/agents/reviewer.md`; implement streaming NDJSON handling in `src/worker/ollama.ts`, with loopback-only Ollama, pinned local model, context/output limits, and terminal-event validation.
-- [ ] T006 [Plan:2.2] Implement authenticated readiness, submit, status, and cancel routes in `src/worker/index.ts`. Return logical host and worker instance identities; validate the agent/model binding before allocating a slot.
+- [x] T006 [Plan:2.2] Implement authenticated readiness, submit, status, and cancel routes in `src/worker/index.ts`. Return logical host and worker instance identities; validate the agent/model binding before allocating a slot.
 - [x] T007 [Plan:2.2] Implement atomic slot reservation, job-ID idempotency, deadlines, and draining in `src/worker/jobs.ts`. Hold the slot while inference drains; leave ambiguous or restarted workers unavailable until cleared.
 
 ### Phase 3 — US1: Prove one remote Reviewer call
@@ -75,7 +75,7 @@ There is no standalone constitution for this greenfield project. The architectur
 **4.2 — Complete cancellation and ambiguous-outcome handling** (REQ-03, REQ-05). Preserve the distinction between an accepted cancellation and confirmed drainage.
 
 - [x] T014 [US2] [Plan:4.2] Implement worker control timeouts and same-job reconciliation in `src/dispatcher/worker-client.ts`; report `DISPATCH_UNKNOWN` if acceptance stays uncertain, and reroute only after explicit rejection before execution.
-- [ ] T015 [US2] [Plan:4.2] Complete `delegate_cancel` and cancellation transitions in `src/adapter/tools.ts` and `src/dispatcher/jobs.ts`. Serialize cancellation with terminal results, never release an uncertain slot, and never replay old work after a dispatcher restart.
+- [x] T015 [US2] [Plan:4.2] Complete `delegate_cancel` and cancellation transitions in `src/adapter/tools.ts` and `src/dispatcher/jobs.ts`. Serialize cancellation with terminal results, never release an uncertain slot, and never replay old work after a dispatcher restart.
 
 ### Phase 5 — Release checks and operator handoff
 

@@ -21,6 +21,7 @@ const rejections = new Map([
 
 interface RequestOptions {
   body?: RunRequest;
+  method?: "GET" | "POST";
   instance?: string;
   fingerprint?: string;
   timeout?: number;
@@ -31,7 +32,8 @@ function unavailable() {
 }
 
 async function request<S extends z.ZodType>(
-  worker: WorkerBinding, path: string, schema: S, { body, instance, fingerprint, timeout = controlTimeoutMs }: RequestOptions = {},
+  worker: WorkerBinding, path: string, schema: S,
+  { body, method = body ? "POST" : "GET", instance, fingerprint, timeout = controlTimeoutMs }: RequestOptions = {},
 ): Promise<z.infer<S>> {
   const url = new URL(path, worker.url);
   const init: RequestInit = {
@@ -41,7 +43,7 @@ async function request<S extends z.ZodType>(
       ...(instance && { "x-reviewer-instance": instance }),
       ...(fingerprint && { "x-reviewer-payload": fingerprint }),
     },
-    method: body ? "POST" : "GET",
+    method,
     ...(body && { body: JSON.stringify(body) }),
     redirect: "error",
     signal: AbortSignal.timeout(timeout),
@@ -115,4 +117,7 @@ export const workerControl = {
   probe: (worker: WorkerBinding) => request(worker, "/v1/status", readiness),
   submit,
   status,
+  async cancel(worker: WorkerBinding, id: string, instance: string) {
+    return verifyJob(worker, id, await request(worker, `/v1/jobs/${id}/cancel`, jobStatus, { method: "POST", instance }));
+  },
 };

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import Fastify from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { bearerTokenMatches } from "../auth.js";
 import { readWorkerConfig } from "../config.js";
 import { jobId, JobError, runRequest } from "../contracts.js";
@@ -52,7 +52,9 @@ app.post("/v1/jobs", async (request, reply) => {
   const { status, replay } = jobs.submit(parsed.data);
   return reply.code(replay ? 200 : 202).send(status);
 });
-app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {
+type JobRequest = FastifyRequest<{ Params: { job_id: string } }>;
+
+function checkedJobId(request: JobRequest) {
   const id = jobId.safeParse(request.params.job_id);
   if (!id.success) throw new JobError("INVALID_INPUT", "Invalid job ID.");
   const instance = request.headers["x-reviewer-instance"];
@@ -63,12 +65,23 @@ app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, repl
       throw new JobError("WORKER_INSTANCE_MISMATCH", "This worker is not the expected worker instance.");
     }
   }
+  return id.data;
+}
+
+function sendJobStatus(reply: FastifyReply, status: ReturnType<typeof jobs.status>) {
+  return status ?? reply.code(404).send(new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.").toJSON());
+}
+
+app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {
+  const id = checkedJobId(request);
   const fingerprint = request.headers["x-reviewer-payload"];
   if (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) {
     throw new JobError("INVALID_INPUT", "Invalid reconciliation fingerprint.");
   }
-  const status = jobs.status(id.data, fingerprint);
-  return status ?? reply.code(404).send(new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.").toJSON());
+  return sendJobStatus(reply, jobs.status(id, fingerprint));
+});
+app.post<{ Params: { job_id: string } }>("/v1/jobs/:job_id/cancel", async (request, reply) => {
+  return sendJobStatus(reply, jobs.cancel(checkedJobId(request)));
 });
 
 const address = await app.listen({ host: config.REVIEWER_BIND_HOST, port: config.REVIEWER_PORT ?? 9443 });

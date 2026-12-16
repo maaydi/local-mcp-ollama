@@ -6,7 +6,7 @@ const queueTimeoutMs = 60_000;
 const retentionLimit = 100;
 const retentionMs = 30 * 60_000;
 
-type TerminalStatus = Extract<DispatcherJobStatus, { state: "succeeded" | "failed" }>;
+type TerminalStatus = Extract<DispatcherJobStatus, { finished_at: string }>;
 type Review = Pick<DispatcherSubmit, "task" | "context">;
 interface Entry {
   requestKey: string;
@@ -33,6 +33,13 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
     entry.status = status;
     terminal.set(entry, time + retentionMs);
     log(status);
+  }
+
+  function finishCancelled(entry: Entry) {
+    const { status } = entry;
+    if (status.state !== "queued" && status.state !== "cancel_requested") return;
+    finish(entry, { ...status, state: "cancelled", finished_at: new Date().toISOString() }, now());
+    maintain();
   }
 
   function maintain() {
@@ -91,6 +98,26 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
       maintain();
       return jobs.get(id)?.status;
     },
+    cancel(id: string) {
+      maintain();
+      const entry = jobs.get(id);
+      if (!entry) return undefined;
+      const { status } = entry;
+      if (status.state === "queued") {
+        queue.delete(entry);
+        finishCancelled(entry);
+      } else if (status.state === "dispatching" || status.state === "running") {
+        entry.status = { ...status, state: "cancel_requested" };
+        log(entry.status);
+      }
+      return entry.status;
+    },
+    confirmUnstartedCancellation(id: string) {
+      const entry = jobs.get(id);
+      if (entry?.status.state !== "cancel_requested") return false;
+      finishCancelled(entry);
+      return true;
+    },
     queued() {
       maintain();
       return Array.from(queue.keys(), ({ status: { job_id, agent_id, model_profile } }) =>
@@ -111,27 +138,34 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
     },
     recordWorkerStatus(report: JobStatus) {
       const entry = jobs.get(report.job_id);
-      if (!entry || (entry.status.state !== "dispatching" && entry.status.state !== "running")) return false;
+      if (!entry || entry.status.state === "queued" || "finished_at" in entry.status) return false;
       const current = entry.status;
       if (report.agent_id !== current.agent_id || report.model_profile !== current.model_profile ||
-          (current.state === "running" && (report.host_id !== current.host_id || report.model !== current.model))) {
+          ("host_id" in current && current.host_id !== undefined &&
+            (report.host_id !== current.host_id || report.model !== current.model))) {
         throw new JobError("WORKER_PROTOCOL_ERROR", "Worker status does not match the dispatched job.");
       }
       const status = { ...report, submitted_at: current.submitted_at };
-      if (status.state === "running") {
-        if (current.state !== "running") {
-          entry.status = status;
-          log(status);
+      if (!("finished_at" in status)) {
+        const state = current.state === "cancel_requested" ? "cancel_requested" : status.state;
+        if (state !== current.state || !("host_id" in current) || current.host_id === undefined) {
+          entry.status = { ...status, state };
+          log(entry.status);
         }
       } else {
-        finish(entry, status, now());
+        if (current.state === "cancel_requested" && status.state === "succeeded") {
+          const { result: _, ...metadata } = status;
+          finish(entry, { ...metadata, state: "cancelled" }, now());
+        } else {
+          finish(entry, status, now());
+        }
         maintain();
       }
       return true;
     },
     failDispatch(id: string, error: JobError) {
       const entry = jobs.get(id);
-      if (!entry || (entry.status.state !== "dispatching" && entry.status.state !== "running")) return;
+      if (!entry || entry.status.state === "queued" || "finished_at" in entry.status) return;
       finish(entry, {
         ...entry.status, state: "failed", finished_at: new Date().toISOString(),
         failure: { code: error.code, message: error.message },

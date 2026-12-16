@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { dispatcherJobStatus, dispatcherSubmission, JobError, statusArgs, submitArgs, workersStatus } from "../contracts.js";
+import {
+  cancelArgs, dispatcherCancellation, dispatcherJobStatus, dispatcherSubmission, JobError, statusArgs, submitArgs, workersStatus,
+} from "../contracts.js";
 import type { createDispatcherClient } from "./dispatcher-client.js";
 
 function success<T extends Record<string, unknown>>(value: T) {
@@ -32,6 +34,18 @@ export function registerReviewerTools(server: McpServer, dispatcher: ReturnType<
   }, async ({ job_id, wait_ms }, context) => {
     try {
       return success(await dispatcher.status(job_id, wait_ms, context.mcpReq.signal));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool("delegate_cancel", {
+    description: "Cancel an existing Reviewer job. If it returns cancel_requested, check delegate_status for confirmation that inference stopped.",
+    inputSchema: cancelArgs,
+    outputSchema: dispatcherCancellation,
+  }, async ({ job_id }, context) => {
+    try {
+      return success(await dispatcher.cancel(job_id, context.mcpReq.signal));
     } catch (error) {
       return failure(error);
     }

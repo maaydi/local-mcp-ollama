@@ -176,6 +176,56 @@ test("a confirmed pre-execution rejection reroutes the same job once to a compat
   assert.equal(jobs.status(id).host_id, "gpu-c");
 });
 
+test("cancellation during dispatch prevents fallback after a confirmed rejection", async (t) => {
+  const { jobs, scheduler, found, control, sent } = fixture(t, [worker("gpu-b"), worker("gpu-c")]);
+  found.get("gpu-b").warm = true;
+  control.submit = async (_entry, request) => {
+    sent.push(request);
+    assert.equal(jobs.cancel(request.job_id).state, "cancel_requested");
+    throw new WorkerRejected("WORKER_BUSY", "The worker rejected the job.");
+  };
+  const id = submit(jobs, "cancel-during-dispatch");
+  await scheduler.tick();
+  assert.deepEqual(sent.map(({ job_id, host_id }) => [job_id, host_id]), [[id, "gpu-b"]]);
+  assert.equal(jobs.status(id).state, "cancelled");
+});
+
+test("a cancellation with unconfirmed drainage fails and keeps its worker quarantined", async (t) => {
+  const { jobs, scheduler, control, sent, found } = fixture(t, [worker("gpu-b")]);
+  const id = submit(jobs, "ambiguous-drain");
+  await scheduler.tick();
+  assert.equal(jobs.cancel(id).state, "cancel_requested");
+  control.cancel = async () => { throw new Error("Worker unreachable"); };
+  await scheduler.tick();
+  assert.equal(jobs.status(id).state, "cancel_requested");
+  assert.equal(scheduler.workers().workers[0].active, 1);
+  const queued = submit(jobs, "keep-queued");
+  found.get("gpu-b").instance_id = randomUUID();
+  await scheduler.tick();
+  assert.equal(jobs.status(id).failure.code, "DISPATCH_UNKNOWN");
+  assert.equal(jobs.status(queued).state, "queued");
+  assert.deepEqual(sent.map(({ job_id }) => job_id), [id]);
+  assert.equal(scheduler.workers().workers[0].state, "draining");
+});
+
+test("a run timeout is not confirmation of cancellation, even when readiness reported an idle slot", async (t) => {
+  const { jobs, scheduler, control, active, sent } = fixture(t, [worker("gpu-b")]);
+  const id = submit(jobs, "timeout-during-drain");
+  await scheduler.tick();
+  jobs.cancel(id);
+  control.cancel = async () => ({
+    ...active.get(id), state: "failed", finished_at: new Date().toISOString(),
+    failure: { code: "RUN_TIMEOUT", message: "Inference could not be confirmed stopped." },
+  });
+  const queued = submit(jobs, "not-started");
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.equal(jobs.status(id).failure.code, "RUN_TIMEOUT");
+  assert.equal(jobs.status(queued).state, "queued");
+  assert.equal(scheduler.workers().workers[0].active, 1);
+  assert.deepEqual(sent.map(({ job_id }) => job_id), [id]);
+});
+
 async function workerEndpoint(t, answer) {
   const server = createServer(answer).listen(0, "127.0.0.1");
   t.after(() => {

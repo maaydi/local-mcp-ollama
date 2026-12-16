@@ -1,6 +1,6 @@
 # Local GPU delegation over MCP
 
-**Status:** IDE adapters connect to the [shared dispatcher](./README.md), which queues and routes Reviewer jobs and reconciles uncertain submissions on the original worker. Cancellation is still planned.
+**Status:** IDE adapters connect to the [shared dispatcher](./README.md), which queues and routes Reviewer jobs, reconciles uncertain submissions on the original worker, and supports cancellation without releasing active inference early.
 
 ## Decision
 

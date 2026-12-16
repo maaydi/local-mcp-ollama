@@ -117,6 +117,81 @@ test("status wait returns a completed result without leaking input or changing t
   assert.equal(jobs.submit(review).status.state, "succeeded");
 });
 
+test("the cancellation API removes queued work, retains its request key, and authenticates the operation", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { app, jobs, listen } = createDispatcher(config, busyWorker);
+  t.after(() => app.close());
+  const base = await listen();
+  const { job_id } = jobs.submit(review).status;
+  const { "content-type": _, ...auth } = headers;
+  const cancel = (id = job_id, requestHeaders = auth) =>
+    fetch(`${base}/v1/jobs/${id}/cancel`, { method: "POST", headers: requestHeaders });
+  assert.equal((await cancel(job_id, {})).status, 401);
+  assert.equal((await cancel(job_id, { ...auth, "x-delegation-profile": "other" })).status, 403);
+  assert.equal((await cancel("invalid")).status, 400);
+  assert.equal((await cancel(randomUUID())).status, 404);
+  assert.equal(jobs.status(job_id).state, "queued");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await cancel();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { job_id, state: "cancelled" });
+  }
+  const status = await fetch(`${base}/v1/jobs/${job_id}?wait_ms=5000`, {
+    headers: auth, signal: AbortSignal.timeout(2000),
+  });
+  assert.equal((await status.json()).state, "cancelled");
+  assert.equal(jobs.beginDispatch(job_id), undefined);
+  assert.equal(jobs.submit(review).status.job_id, job_id);
+  assert.equal(jobs.submit(review).status.state, "cancelled");
+});
+
+test("cancellation and terminal commits are serialized and never expose a cancelled result", (t) => {
+  t.mock.method(console, "error", () => {});
+  const jobs = createDispatcherJobs("fast");
+  t.after(() => jobs.close());
+  const job = (key) => {
+    const { job_id } = jobs.submit({ ...review, request_key: key }).status;
+    jobs.beginDispatch(job_id);
+    return job_id;
+  };
+  const cancelled = job("cancel-first");
+  const result = workerResult(cancelled);
+  const { result: _, finished_at: __, ...execution } = result;
+  assert.equal(jobs.cancel(cancelled).state, "cancel_requested");
+  jobs.recordWorkerStatus({ ...execution, state: "running" });
+  assert.equal(jobs.status(cancelled).state, "cancel_requested");
+  assert.equal(jobs.status(cancelled).host_id, result.host_id);
+  jobs.recordWorkerStatus(result);
+  assert.equal(jobs.status(cancelled).state, "cancelled");
+  assert.equal(jobs.status(cancelled).result, undefined);
+  assert.equal(jobs.recordWorkerStatus(result), false);
+  assert.deepEqual(jobs.cancel(cancelled), jobs.status(cancelled));
+
+  const completed = job("result-first");
+  jobs.recordWorkerStatus(workerResult(completed));
+  assert.equal(jobs.cancel(completed).state, "succeeded");
+  assert.deepEqual(jobs.status(completed).result, workerResult(completed).result);
+});
+
+test("a fresh dispatcher does not recover or replay jobs from the previous process", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const worker = { ...busyWorker, submit: t.mock.fn() };
+  const first = createDispatcher(config, worker);
+  await first.app.ready();
+  const running = first.jobs.submit(review).status.job_id;
+  first.jobs.beginDispatch(running);
+  const queued = first.jobs.submit({ ...review, request_key: "queued" }).status.job_id;
+  await first.app.close();
+  const restarted = createDispatcher(config, worker);
+  t.after(() => restarted.app.close());
+  for (const id of [running, queued]) {
+    const status = await restarted.app.inject({ url: `/v1/jobs/${id}`, headers });
+    assert.equal(status.statusCode, 404);
+  }
+  assert.deepEqual(restarted.jobs.queued(), []);
+  assert.equal(worker.submit.mock.callCount(), 0);
+});
+
 test("admission distinguishes no eligible binding from an eligible but unavailable worker", async (t) => {
   t.mock.method(console, "error", () => {});
   const matching = config.DISPATCHER_WORKERS[0];

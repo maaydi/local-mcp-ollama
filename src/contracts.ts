@@ -27,8 +27,8 @@ export const submitArgs = z.strictObject({
 }).refine(withinByteLimit, "Task and excerpts exceed the UTF-8 byte limit");
 export const dispatcherSubmit = submitArgs.safeExtend({ agent_id: z.literal(agentId) });
 export type DispatcherSubmit = z.infer<typeof dispatcherSubmit>;
-export const statusArgs = z.strictObject({
-  job_id: jobId,
+export const cancelArgs = z.strictObject({ job_id: jobId });
+export const statusArgs = cancelArgs.extend({
   wait_ms: z.number().int().min(0).max(5000).optional(),
 });
 export const runRequest = z.strictObject({
@@ -59,6 +59,8 @@ const executionFields = {
 };
 const jobFields = { ...dispatcherJobFields, ...executionFields };
 const running = z.strictObject({ ...jobFields, state: z.literal("running") });
+const cancelRequestedFields = { state: z.literal("cancel_requested") };
+const cancelledFields = { state: z.literal("cancelled"), finished_at: z.iso.datetime() };
 const succeeded = z.strictObject({
   ...jobFields, state: z.literal("succeeded"), finished_at: z.iso.datetime(),
   result: z.strictObject({ text: z.string(), truncated: z.boolean() }),
@@ -67,20 +69,31 @@ const failureFields = {
   state: z.literal("failed"), finished_at: z.iso.datetime(),
   failure: z.strictObject({ code: z.string(), message: z.string() }),
 };
-export const jobStatus = z.discriminatedUnion("state", [running, succeeded, z.strictObject({ ...jobFields, ...failureFields })]);
+export const jobStatus = z.discriminatedUnion("state", [
+  running,
+  z.strictObject({ ...jobFields, ...cancelRequestedFields }),
+  z.strictObject({ ...jobFields, ...cancelledFields }),
+  succeeded,
+  z.strictObject({ ...jobFields, ...failureFields }),
+]);
 export type JobStatus = z.infer<typeof jobStatus>;
 
+const dispatcherOptionalExecutionFields = { ...dispatcherJobFields, ...z.object(executionFields).partial().shape };
 export const dispatcherJobStatus = z.discriminatedUnion("state", [
   z.strictObject({ ...dispatcherJobFields, state: z.enum(["queued", "dispatching"]) }),
   running,
   succeeded,
-  z.strictObject({
-    ...dispatcherJobFields, ...z.object(executionFields).partial().shape, ...failureFields,
-  }),
+  z.strictObject({ ...dispatcherOptionalExecutionFields, ...failureFields }),
+  z.strictObject({ ...dispatcherOptionalExecutionFields, ...cancelRequestedFields }),
+  z.strictObject({ ...dispatcherOptionalExecutionFields, ...cancelledFields }),
 ]);
 export type DispatcherJobStatus = z.infer<typeof dispatcherJobStatus>;
 export const dispatcherSubmission = z.strictObject({
-  job_id: jobId, agent_id: z.literal(agentId), state: z.enum(["queued", "dispatching", "running", "succeeded", "failed"]),
+  job_id: jobId, agent_id: z.literal(agentId),
+  state: z.enum(["queued", "dispatching", "running", "cancel_requested", "succeeded", "failed", "cancelled"]),
+});
+export const dispatcherCancellation = cancelArgs.extend({
+  state: z.enum(["cancel_requested", "succeeded", "failed", "cancelled"]),
 });
 export const workersStatus = z.strictObject({
   workers: z.array(z.strictObject({

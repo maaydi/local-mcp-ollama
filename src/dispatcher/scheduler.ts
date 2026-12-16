@@ -7,7 +7,8 @@ const probeIntervalMs = 5000;
 const failedProbeLimit = 3;
 type Control = typeof workerControl;
 type Readiness = Awaited<ReturnType<Control["probe"]>>;
-type Jobs = Pick<ReturnType<typeof createDispatcherJobs>, "queued" | "beginDispatch" | "recordWorkerStatus" | "failDispatch">;
+type Jobs = Pick<ReturnType<typeof createDispatcherJobs>,
+  "queued" | "status" | "beginDispatch" | "recordWorkerStatus" | "failDispatch" | "confirmUnstartedCancellation">;
 type Work = NonNullable<ReturnType<Jobs["beginDispatch"]>>;
 interface Assignment {
   id: string;
@@ -80,14 +81,19 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
       return;
     }
     if (response) {
+      const cancel = jobs.status(assignment.id)?.state === "cancel_requested";
       try {
-        const status = await control.status(replica.binding, assignment.id, assignment.instance);
+        const status = await (cancel ? control.cancel : control.status)(replica.binding, assignment.id, assignment.instance);
         if (closed) return;
         record(replica, assignment, status);
-        if (status.state !== "running") return;
-      } catch {
+        if ("finished_at" in status) return;
+      } catch (error) {
         if (closed) return;
-        reportProbeFailure(replica, "JOB_STATUS_UNAVAILABLE");
+        if (error instanceof JobError && error.code === "WORKER_INSTANCE_MISMATCH") {
+          unknown(replica, assignment);
+          return;
+        }
+        reportProbeFailure(replica, cancel ? "JOB_CANCEL_UNAVAILABLE" : "JOB_STATUS_UNAVAILABLE");
       }
     }
     if (performance.now() >= assignment.deadline) unknown(replica, assignment);
@@ -99,7 +105,10 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
       throw new JobError("WORKER_PROTOCOL_ERROR", "Job status does not match the assigned worker.");
     }
     jobs.recordWorkerStatus(status);
-    if (status.state !== "running") replica.active = undefined;
+    if ("finished_at" in status) {
+      if (status.state === "failed") replica.quarantinedInstance = assignment.instance;
+      replica.active = undefined;
+    }
   }
 
   function select(work: Pick<Work, "agent_id" | "model_profile">, rejected?: Set<Replica>) {
@@ -159,6 +168,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
         if (replica.observed?.state === "ready") replica.observed = { ...replica.observed, state: "busy" };
       }
 
+      if (jobs.confirmUnstartedCancellation(assignment.id)) return;
       const next = select(work, rejected);
       if (!next) {
         jobs.failDispatch(assignment.id, rejection);

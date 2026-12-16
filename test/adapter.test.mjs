@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -73,7 +74,7 @@ for (const mode of ["legacy", "modern"]) {
     assert.equal(client.getServerVersion()?.name, "local-mcp-ollama");
     assert.equal(client.getDiscoverResult() !== undefined, mode === "modern");
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_reviewer", "delegate_status", "delegate_workers"]);
+    assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_cancel", "delegate_reviewer", "delegate_status", "delegate_workers"]);
   });
 }
 
@@ -138,6 +139,11 @@ test("the loopback HTTP worker starts without certificates and still requires it
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).code, "WORKER_INSTANCE_MISMATCH");
   assert.equal((await status(readiness.instance_id)).status, 404);
+  const cancelUrl = new URL(`${jobUrl.pathname}/cancel`, endpoint);
+  assert.equal((await fetch(cancelUrl, { method: "POST" })).status, 401);
+  assert.equal((await fetch(cancelUrl, { method: "POST", headers: {
+    authorization: `Bearer ${config.REVIEWER_TOKEN}`, "x-reviewer-instance": readiness.instance_id,
+  } })).status, 404);
 });
 
 test("two MCP adapters share one dispatcher queue and get results from the authenticated HTTPS worker", { timeout: 35_000 }, async (t) => {
@@ -254,6 +260,20 @@ test("two MCP adapters share one dispatcher queue and get results from the authe
   const queued = await call("delegate_reviewer", { request_key: "second", task: "Incomplete stream" }, second);
   const queuedId = queued.structuredContent.job_id;
   assert.equal((await call("delegate_status", { job_id: queuedId })).structuredContent.state, "queued");
+  assert.deepEqual((await call("delegate_cancel", { job_id: queuedId }, second)).structuredContent,
+    { job_id: queuedId, state: "cancelled" });
+  const next = await call("delegate_reviewer", { request_key: "next", task: "Review after drainage" }, second);
+  const failedJob = await call("delegate_reviewer", { request_key: "incomplete", task: "Incomplete stream" }, second);
+  const cancellation = await call("delegate_cancel", { job_id: id }, second);
+  assert.equal(cancellation.isError, undefined);
+  assert.deepEqual(cancellation.structuredContent, { job_id: id, state: "cancel_requested" });
+  assert.deepEqual(JSON.parse(cancellation.content[0].text), cancellation.structuredContent);
+  const waitingForDrain = () => logs.some((line) => line.includes(id) && line.includes('"state":"cancel_requested"'));
+  const deadline = performance.now() + 7000;
+  while (!waitingForDrain() && performance.now() < deadline) await sleep(50);
+  assert.ok(waitingForDrain(), "Dispatcher did not forward cancellation to the worker");
+  assert.equal((await call("delegate_status", { job_id: id })).structuredContent.state, "cancel_requested");
+  assert.equal((await call("delegate_status", { job_id: next.structuredContent.job_id })).structuredContent.state, "queued");
   assert.equal((await call("delegate_workers")).structuredContent.workers[0].active, 1);
   assert.equal(received.length, 1);
 
@@ -262,24 +282,28 @@ test("two MCP adapters share one dispatcher queue and get results from the authe
     for (let attempt = 0; attempt < 4; attempt++) {
       const response = await call("delegate_status", { job_id, wait_ms: 5000 }, via);
       assert.notEqual(response.isError, true);
-      if (["succeeded", "failed"].includes(response.structuredContent.state)) return response;
+      if (["succeeded", "failed", "cancelled"].includes(response.structuredContent.state)) return response;
     }
     assert.fail(`Job ${job_id} did not finish in time`);
   }
-  const completed = await terminal(id, second);
+  const cancelled = await terminal(id, second);
+  assert.equal(cancelled.structuredContent.state, "cancelled");
+  assert.equal(cancelled.structuredContent.result, undefined);
+  assert.deepEqual((await call("delegate_cancel", { job_id: id })).structuredContent, { job_id: id, state: "cancelled" });
+  const completed = await terminal(next.structuredContent.job_id, second);
   assert.equal(completed.structuredContent.host_id, "gpu-b");
   assert.deepEqual(completed.structuredContent.result, { text: "Review complete.", truncated: false });
   assert.equal(received[0].model, "test-model");
   assert.equal("tools" in received[0], false);
   assert.equal(received[0].messages[0].role, "system");
   assert.equal(JSON.parse(received[0].messages[1].content).task, args.task);
-  const failed = await terminal(queuedId, client);
+  const failed = await terminal(failedJob.structuredContent.job_id, client);
   assert.notEqual(failed.isError, true);
   assert.equal(failed.structuredContent.failure.code, "OLLAMA_ERROR");
   assert.equal(failed.structuredContent.result, undefined);
   const draining = await call("delegate_reviewer", { request_key: "draining", task: "Do not run" });
   assert.equal(draining.structuredContent.code, "NO_HEALTHY_WORKER");
-  assert.equal(received.length, 2);
+  assert.equal(received.length, 3);
   assert.equal(logs.join("\n").includes(args.task), false);
   await stopWorker(dispatchProcess);
   const unavailable = await call("delegate_status", { job_id: id });

@@ -79,6 +79,8 @@ Replace the paths. In IntelliJ with GitHub Copilot, open MCP tool configuration 
 
 Use a unique `request_key` for each new task and poll its existing job ID until terminal. If the adapter loses the submit response and the same dispatcher is still running, retry with the **same key and payload** to recover the job ID. Do not retry automatically across a dispatcher restart. If the dispatcher loses the worker's acceptance response, it checks the original worker instance and job ID for up to 10 seconds. Only an explicit rejection before execution permits trying another compatible worker. If status reports `DISPATCH_UNKNOWN`, the original worker may have run the job and the dispatcher will not replay it. Check worker logs before submitting again.
 
+To cancel, enable `delegate_cancel` and pass the existing `job_id`. A queued job becomes `cancelled` immediately. For an active job, `cancel_requested` means the request was recorded, not that inference stopped. The worker lets inference drain, discards the answer, and keeps the slot reserved until termination is confirmed. Poll `delegate_status` on the same job ID; a failure is not confirmation of successful cancellation. Cancelling an already completed job does not change its result.
+
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)
 - [Implementation plan](./plan.md)

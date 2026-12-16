@@ -1,22 +1,22 @@
 import { z } from "zod";
 import type { AdapterConfig } from "../config.js";
 import {
-  agentId, dispatcherJobStatus, dispatcherSubmission, errorSchema, JobError, submitArgs, workersStatus,
+  agentId, dispatcherCancellation, dispatcherJobStatus, dispatcherSubmission, errorSchema, JobError, submitArgs, workersStatus,
 } from "../contracts.js";
 
 const requestTimeoutMs = 2000;
 
 export function createDispatcherClient(config: AdapterConfig) {
   async function request<S extends z.ZodType>(
-    path: string, schema: S, options: { body?: object; waitMs?: number; signal?: AbortSignal } = {},
+    path: string, schema: S, options: { body?: object; method?: "GET" | "POST"; waitMs?: number; signal?: AbortSignal } = {},
   ): Promise<z.infer<S>> {
-    const { body, waitMs = 0, signal } = options;
+    const { body, method = body ? "POST" : "GET", waitMs = 0, signal } = options;
     const deadline = AbortSignal.timeout(requestTimeoutMs + waitMs);
     let response: Response;
     let json: unknown;
     try {
       response = await fetch(new URL(path, config.DISPATCHER_URL), {
-        method: body ? "POST" : "GET",
+        method,
         headers: {
           authorization: `Bearer ${config.DISPATCHER_TOKEN}`,
           "x-delegation-profile": config.DISPATCHER_PROFILE_ID,
@@ -55,6 +55,13 @@ export function createDispatcherClient(config: AdapterConfig) {
         throw new JobError("DISPATCHER_PROTOCOL_ERROR", "The local dispatcher returned a different job ID.");
       }
       return job;
+    },
+    async cancel(id: string, signal: AbortSignal) {
+      const cancellation = await request(`/v1/jobs/${id}/cancel`, dispatcherCancellation, { method: "POST", signal });
+      if (cancellation.job_id !== id) {
+        throw new JobError("DISPATCHER_PROTOCOL_ERROR", "The local dispatcher returned a different job ID.");
+      }
+      return cancellation;
     },
     workers(signal: AbortSignal) {
       return request("/v1/workers", workersStatus, { signal });

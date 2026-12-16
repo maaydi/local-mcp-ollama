@@ -13,10 +13,10 @@ export function createJobs(host: string, modelProfile: string, model: string, ru
 
   function evict() {
     const cutoff = Date.now() - 30 * 60_000;
-    const terminal = [...jobs].filter(([, job]) => job.status.state !== "running");
+    const terminal = [...jobs].filter(([, job]) => "finished_at" in job.status);
     let excess = terminal.length - 100;
     for (const [id, job] of terminal) {
-      if (job.status.state !== "running" && (excess > 0 || Date.parse(job.status.finished_at) <= cutoff)) {
+      if ("finished_at" in job.status && (excess > 0 || Date.parse(job.status.finished_at) <= cutoff)) {
         jobs.delete(id);
         excess--;
       }
@@ -68,7 +68,10 @@ export function createJobs(host: string, modelProfile: string, model: string, ru
       try {
         const result = await runner.run(body);
         state = "ready";
-        entry.status = { ...running, state: "succeeded", result, finished_at: new Date().toISOString() };
+        const finished_at = new Date().toISOString();
+        entry.status = entry.status.state === "cancel_requested"
+          ? { ...running, state: "cancelled", finished_at }
+          : { ...running, state: "succeeded", result, finished_at };
       } catch (error) {
         state = "draining";
         const failure = error instanceof JobError ? error :
@@ -90,6 +93,15 @@ export function createJobs(host: string, modelProfile: string, model: string, ru
       const job = jobs.get(id);
       if (job && fingerprint !== undefined && job.fingerprint !== fingerprint) {
         throw new JobError("CONFLICT", "The request key was already used with different content.");
+      }
+      return job?.status;
+    },
+    cancel(id: string) {
+      evict();
+      const job = jobs.get(id);
+      if (job?.status.state === "running") {
+        job.status = { ...job.status, state: "cancel_requested" };
+        log(job.status);
       }
       return job?.status;
     },

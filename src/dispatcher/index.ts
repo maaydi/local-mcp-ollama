@@ -69,10 +69,17 @@ export function createDispatcher(config: DispatcherConfig, control = workerContr
       const status = jobs.status(id.data);
       if (!status) throw new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.");
       const remaining = deadline - performance.now();
-      if (remaining <= 0 || status.state === "succeeded" || status.state === "failed") return status;
+      if (remaining <= 0 || "finished_at" in status) return status;
       await sleep(Math.min(100, remaining));
       if (reply.raw.destroyed) return reply;
     }
+  });
+  app.post<{ Params: { job_id: string } }>("/v1/jobs/:job_id/cancel", async (request) => {
+    const id = jobId.safeParse(request.params.job_id);
+    if (!id.success) throw new JobError("INVALID_INPUT", "Invalid job ID.");
+    const status = jobs.cancel(id.data);
+    if (!status) throw new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.");
+    return { job_id: status.job_id, state: status.state };
   });
   app.get("/v1/workers", async () => scheduler.workers());
   const listen = () => app.listen({ host: "127.0.0.1", port: config.DISPATCHER_PORT ?? 8765 });
