@@ -1,6 +1,6 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import Fastify from "fastify";
+import { bearerTokenMatches } from "../auth.js";
 import { readWorkerConfig } from "../config.js";
 import { jobId, JobError, runRequest } from "../contracts.js";
 import { createJobs } from "./jobs.js";
@@ -20,11 +20,10 @@ const app = Fastify({
   ...(tls && { https: { key: tls[0], cert: tls[1] } }),
   bodyLimit: 110 * 1024,
 });
-const digest = (value: string) => createHash("sha256").update(value).digest();
-const expected = digest(`Bearer ${config.REVIEWER_TOKEN}`);
+const authorized = bearerTokenMatches(config.REVIEWER_TOKEN);
 
 app.addHook("onRequest", async (request, reply) => {
-  if (!timingSafeEqual(digest(request.headers.authorization ?? ""), expected)) {
+  if (!authorized(request.headers.authorization)) {
     return reply.code(401).send(new JobError("UNAUTHORIZED", "Valid worker credentials are required.").toJSON());
   }
 });

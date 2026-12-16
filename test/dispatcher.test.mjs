@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { createDispatcher } from "../dist/dispatcher/index.js";
+import { createDispatcherJobs } from "../dist/dispatcher/jobs.js";
+
+const config = {
+  DISPATCHER_PROFILE_ID: "lead",
+  DISPATCHER_TOKEN: "test-dispatcher-token-test-dispatcher-token",
+  DISPATCHER_PORT: 0,
+  REVIEWER_MODEL_PROFILE: "fast",
+};
+const headers = {
+  authorization: `Bearer ${config.DISPATCHER_TOKEN}`,
+  "content-type": "application/json",
+  "x-delegation-profile": config.DISPATCHER_PROFILE_ID,
+};
+const review = { agent_id: "reviewer", request_key: "first", task: "Review this private excerpt." };
+
+test("the loopback dispatcher authenticates before admission and shares one bounded queue", async (t) => {
+  const messages = t.mock.method(console, "error", () => {});
+  const { app, jobs, listen } = createDispatcher(config);
+  t.after(() => app.close());
+  const base = await listen();
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const submit = (body, options = headers) =>
+    fetch(`${base}/v1/jobs`, { method: "POST", headers: options, body: JSON.stringify(body) });
+
+  const unauthorized = await submit(review, { "content-type": "application/json" });
+  assert.equal(unauthorized.status, 401);
+  assert.equal((await unauthorized.json()).code, "UNAUTHORIZED");
+  const forbidden = await submit(review, { ...headers, "x-delegation-profile": "other" });
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).code, "FORBIDDEN");
+  for (const body of [
+    { ...review, agent_id: "other" },
+    { ...review, model_profile: "other" },
+    { ...review, task: "\u00e9".repeat(8193) },
+  ]) {
+    const invalid = await submit(body);
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_INPUT");
+  }
+  assert.deepEqual(jobs.queued(), []);
+
+  const concurrent = await Promise.all([submit(review), submit(review)]);
+  assert.deepEqual(concurrent.map((r) => r.status).sort(), [200, 202]);
+  const [accepted, replay] = await Promise.all(concurrent.map((r) => r.json()));
+  assert.deepEqual(accepted, { job_id: accepted.job_id, agent_id: "reviewer", state: "queued" });
+  assert.deepEqual(replay, accepted);
+
+  const additional = await Promise.all(Array.from({ length: 10 }, (_, n) =>
+    submit({ ...review, request_key: `client-${n}` })));
+  assert.equal(additional.filter((r) => r.status === 202).length, 9);
+  assert.equal(additional.filter((r) => r.status === 429).length, 1);
+  for (const r of additional) {
+    const body = await r.json();
+    if (r.status === 429) assert.equal(body.code, "QUEUE_FULL");
+  }
+  assert.equal(jobs.queued().length, 10);
+  assert.equal(jobs.queued()[0].job_id, accepted.job_id);
+  assert.equal((await (await submit(review)).json()).job_id, accepted.job_id);
+  const conflict = await submit({ ...review, task: "Different content." });
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, "CONFLICT");
+
+  const read = (id, options = headers) => fetch(`${base}/v1/jobs/${id}`, { headers: options });
+  assert.equal((await read(accepted.job_id, {})).status, 401);
+  assert.equal((await read(accepted.job_id, { ...headers, "x-delegation-profile": "other" })).status, 403);
+  const missing = await read(randomUUID());
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, "NOT_FOUND_OR_EXPIRED");
+  const status = await read(accepted.job_id);
+  assert.equal(status.status, 200);
+  const { submitted_at, ...snapshot } = await status.json();
+  assert.equal(new Date(submitted_at).toISOString(), submitted_at);
+  assert.deepEqual(snapshot, { ...accepted, model_profile: "fast" });
+
+  const log = JSON.stringify(messages.mock.calls.map(({ arguments: args }) => args));
+  assert.match(log, new RegExp(accepted.job_id));
+  assert.ok(!log.includes(review.task));
+  assert.ok(!log.includes(config.DISPATCHER_TOKEN));
+});
+
+test("status wait returns a completed result without leaking input or changing the job ID", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { app, jobs } = createDispatcher(config);
+  t.after(() => app.close());
+  const { job_id } = jobs.submit(review).status;
+  const path = `/v1/jobs/${job_id}`;
+  assert.equal((await app.inject({ url: `${path}?wait_ms=5001`, headers })).statusCode, 400);
+  const pending = app.inject({ url: `${path}?wait_ms=1000`, headers }).then((response) => response);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const work = jobs.beginDispatch(job_id);
+  assert.equal(work.task, review.task);
+  assert.deepEqual(jobs.queued(), []);
+  const result = workerResult(job_id);
+  jobs.recordWorkerStatus(result);
+  const response = await pending;
+  assert.equal(response.statusCode, 200);
+  const status = response.json();
+  assert.equal(status.state, "succeeded");
+  assert.equal(status.job_id, job_id);
+  assert.deepEqual(status.result, result.result);
+  assert.ok(!Object.hasOwn(status, "task"));
+  assert.notEqual(status.submitted_at, result.submitted_at);
+  assert.equal(jobs.submit(review).status.state, "succeeded");
+});
+
+function workerResult(id) {
+  const time = "2026-01-01T00:00:00.000Z";
+  return {
+    job_id: id, agent_id: "reviewer", model_profile: "fast", model: "test-model", host_id: "gpu-b",
+    submitted_at: time, started_at: time, finished_at: time, state: "succeeded",
+    result: { text: "Looks good.", truncated: false },
+  };
+}
+
+test("queue deadlines fail a job and time-based eviction releases its request key", (t) => {
+  t.mock.method(console, "error", () => {});
+  let now = 0;
+  const jobs = createDispatcherJobs("fast", () => now);
+  t.after(() => jobs.close());
+  const { job_id } = jobs.submit(review).status;
+  now = 59_999;
+  assert.equal(jobs.status(job_id).state, "queued");
+  now++;
+  assert.equal(jobs.beginDispatch(job_id), undefined);
+  assert.equal(jobs.status(job_id).failure.code, "QUEUE_TIMEOUT");
+  assert.equal(jobs.submit(review).status.job_id, job_id);
+  now += 30 * 60_000 - 1;
+  assert.equal(jobs.status(job_id).state, "failed");
+  now++;
+  assert.equal(jobs.status(job_id), undefined);
+  assert.notEqual(jobs.submit(review).status.job_id, job_id);
+});
+
+test("terminal retention evicts by finish order and cannot be overwritten by late results", (t) => {
+  t.mock.method(console, "error", () => {});
+  const jobs = createDispatcherJobs("fast");
+  t.after(() => jobs.close());
+  const first = jobs.submit(review).status.job_id;
+  const secondRequest = { ...review, request_key: "second" };
+  const second = jobs.submit(secondRequest).status.job_id;
+  for (const id of [second, first]) {
+    jobs.beginDispatch(id);
+    jobs.recordWorkerStatus(workerResult(id));
+  }
+  assert.equal(jobs.recordWorkerStatus({ ...workerResult(first), result: { text: "Late", truncated: false } }), false);
+  assert.equal(jobs.status(first).result.text, "Looks good.");
+  for (let n = 0; n < 99; n++) {
+    const id = jobs.submit({ ...review, request_key: `result-${n}` }).status.job_id;
+    jobs.beginDispatch(id);
+    jobs.recordWorkerStatus(workerResult(id));
+  }
+  assert.equal(jobs.status(second), undefined);
+  assert.equal(jobs.status(first).state, "succeeded");
+  assert.notEqual(jobs.submit(secondRequest).status.job_id, second);
+});

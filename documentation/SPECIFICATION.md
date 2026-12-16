@@ -42,6 +42,8 @@ The launch profile is operator configuration, not an MCP input. It defines the p
 
 HTTP errors use a safe JSON error envelope: `400` invalid input, `401` or `403` authentication/permission failure, `404` unknown or expired job, `409` conflict, `429` queue full, and `503` no ready worker. The dispatcher runs when workers are offline and reports unavailability instead of faking a result.
 
+Dispatcher requests carry `Authorization: Bearer <dispatcher-token>` and `X-Delegation-Profile: <configured-profile-id>`. Its submit body adds `agent_id` to the MCP submit arguments; status takes `job_id` in the path and `wait_ms` as an optional query parameter. A successful submit returns `{job_id, agent_id, state}`; status returns the job record without its input text or request key.
+
 ## Scheduling and job lifecycle
 
 - **Admission:** Validate limits and the configured agent/model binding before enqueueing. `NO_ELIGIBLE_WORKER` means no non-parent worker is configured for that agent and model; `NO_HEALTHY_WORKER` means eligible workers exist but none pass health checks. If eligible workers are healthy but busy, queue. Dispatch the oldest compatible job without blocking unrelated jobs behind it. Treat the worker's atomic reservation as authoritative.

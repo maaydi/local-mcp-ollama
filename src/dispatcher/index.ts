@@ -1,0 +1,74 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import Fastify from "fastify";
+import { z } from "zod";
+import { bearerTokenMatches } from "../auth.js";
+import { readDispatcherConfig, type DispatcherConfig } from "../config.js";
+import { dispatcherSubmit, JobError, jobId, statusArgs } from "../contracts.js";
+import { createDispatcherJobs } from "./jobs.js";
+
+const statusQuery = z.strictObject({
+  wait_ms: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(statusArgs.shape.wait_ms.unwrap()).optional(),
+});
+const errorStatus = new Map([
+  ["INVALID_INPUT", 400], ["NOT_FOUND_OR_EXPIRED", 404], ["CONFLICT", 409], ["QUEUE_FULL", 429],
+]);
+
+export function createDispatcher(config: DispatcherConfig) {
+  const jobs = createDispatcherJobs(config.REVIEWER_MODEL_PROFILE);
+  const app = Fastify({ bodyLimit: 110 * 1024 });
+  const authorized = bearerTokenMatches(config.DISPATCHER_TOKEN);
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (!authorized(request.headers.authorization)) {
+      return reply.code(401).send(new JobError("UNAUTHORIZED", "Valid dispatcher credentials are required.").toJSON());
+    }
+    if (request.headers["x-delegation-profile"] !== config.DISPATCHER_PROFILE_ID) {
+      return reply.code(403).send(new JobError("FORBIDDEN", "A configured delegation profile is required.").toJSON());
+    }
+  });
+  app.addHook("onClose", async () => jobs.close());
+  app.setErrorHandler((error: unknown, _request, reply) => {
+    if (error instanceof JobError) {
+      const status = errorStatus.get(error.code);
+      if (status !== undefined) return reply.code(status).send(error.toJSON());
+    }
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number" &&
+        error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.code(error.statusCode).send(new JobError("INVALID_INPUT", "Invalid dispatcher request.").toJSON());
+    }
+    console.error("Dispatcher failed to handle a request");
+    return reply.code(500).send(new JobError("DISPATCHER_ERROR", "Dispatcher could not handle the request.").toJSON());
+  });
+  app.setNotFoundHandler((_request, reply) =>
+    reply.code(404).send(new JobError("NOT_FOUND_OR_EXPIRED", "Dispatcher route was not found.").toJSON()));
+
+  app.post("/v1/jobs", async (request, reply) => {
+    const parsed = dispatcherSubmit.safeParse(request.body);
+    if (!parsed.success) throw new JobError("INVALID_INPUT", "Invalid review, agent binding, or input limits.");
+    const { status, replay } = jobs.submit(parsed.data);
+    const { job_id, agent_id, state } = status;
+    return reply.code(replay ? 200 : 202).send({ job_id, agent_id, state });
+  });
+  app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {
+    const id = jobId.safeParse(request.params.job_id);
+    const query = statusQuery.safeParse(request.query);
+    if (!id.success || !query.success) throw new JobError("INVALID_INPUT", "Invalid job ID or status wait.");
+    const deadline = performance.now() + (query.data.wait_ms ?? 0);
+    for (;;) {
+      const status = jobs.status(id.data);
+      if (!status) throw new JobError("NOT_FOUND_OR_EXPIRED", "Job is unknown or has expired.");
+      const remaining = deadline - performance.now();
+      if (remaining <= 0 || status.state === "succeeded" || status.state === "failed") return status;
+      await sleep(Math.min(100, remaining));
+      if (reply.raw.destroyed) return reply;
+    }
+  });
+  const listen = () => app.listen({ host: "127.0.0.1", port: config.DISPATCHER_PORT ?? 8765 });
+  return { app, jobs, listen };
+}
+
+if (import.meta.main) {
+  const { listen } = createDispatcher(readDispatcherConfig());
+  const address = await listen();
+  console.error(`Dispatcher listening at ${address}`);
+}

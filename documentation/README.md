@@ -12,7 +12,7 @@ npm run type-check
 npm test
 ```
 
-The test builds and launches the adapter and worker. It uses a local Ollama stand-in and a temporary certificate; it does not verify physical GPU placement.
+The tests build the project, exercise the dispatcher API, and launch the adapter and worker with a local Ollama stand-in and a temporary certificate. They do not verify physical GPU placement.
 
 ## Host B: run Reviewer
 
@@ -70,6 +70,20 @@ Replace the paths. Omit `NODE_EXTRA_CA_CERTS` if Node already trusts the issuing
 3. Verify both MCP calls, match the job ID and host ID in B's stderr log, and check GPU activity on B. Confirm no delegated inference ran on A. IntelliJ can register the same stdio command; verify its actual tool calls independently.
 
 Use a unique `request_key` for each new task. While a job is running, poll its existing job ID. If submission reports `DISPATCH_UNKNOWN`, use the returned ID to check status; do not submit again. A repeated key with different text is rejected; replay protection is in-memory and expires.
+
+## Workstation: try the dispatcher queue independently
+
+The loopback dispatcher accepts and tracks jobs, but does not yet contact workers. The existing IDE adapter still uses the fixed-host proof. Use synthetic text to test queue admission; without the scheduler, queued jobs fail with `QUEUE_TIMEOUT` after 60 seconds.
+
+After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Replace `DISPATCHER_TOKEN` with a separate random token, generated using the command in the worker setup. Set the profile ID and the operator-approved Reviewer model profile. Start the dispatcher:
+
+```powershell
+node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
+```
+
+Send requests to `http://127.0.0.1:8765` (or the configured port) with `Authorization: Bearer <dispatcher-token>` and `X-Delegation-Profile: lead` (or the configured profile ID). Send `POST /v1/jobs` with `Content-Type: application/json` and a body such as `{"agent_id":"reviewer","request_key":"demo-1","task":"Review 1 + 1."}`. A new job returns `202`; an identical replay returns `200` and the same job ID. Use `GET /v1/jobs/{job_id}` to read its status; add `?wait_ms=5000` to wait briefly for a terminal state.
+
+The queue holds up to ten jobs for the configured profile. The dispatcher retains up to 100 terminal records for at most 30 minutes. Jobs and replay keys are held only in memory and are lost on restart.
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)

@@ -68,7 +68,7 @@ There is no standalone constitution for this greenfield project. The architectur
 
 **4.1 — Add the shared dispatcher** (REQ-01, REQ-02, REQ-03, REQ-05, REQ-06). Use the [scheduling contract](./SPECIFICATION.md#scheduling-and-job-lifecycle). Cut over the production adapter without changing tool inputs or outputs.
 
-- [ ] T011 [US2] [Plan:4.1] Implement the authenticated loopback job API in `src/dispatcher/index.ts` and bounded admission, request-key idempotency, result retention, and shared queue in `src/dispatcher/jobs.ts`.
+- [x] T011 [US2] [Plan:4.1] Implement the authenticated loopback job API in `src/dispatcher/index.ts` and bounded admission, request-key idempotency, result retention, and shared queue in `src/dispatcher/jobs.ts`.
 - [ ] T012 [US2] [Plan:4.1] Implement parent exclusion, static agent/model routing, health probes, and oldest-compatible dispatch in `src/dispatcher/scheduler.ts`. Prefer a warm replica, then least recently used; never select A or substitute another agent or model.
 - [ ] T013 [US2] [Plan:4.1] Wire `src/adapter/index.ts` to the dispatcher, keep submit and status unchanged, expose `delegate_workers` for diagnostics, document one dispatcher shared by both IDEs, and remove `src/adapter/proof.ts` from the final package.
 

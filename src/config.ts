@@ -18,6 +18,12 @@ const adapterConfig = z.object({
   (config) => config.REVIEWER_PARENT_HOST_ID !== config.REVIEWER_WORKER_HOST_ID,
   { path: ["REVIEWER_WORKER_HOST_ID"], message: "Must not match the parent host" },
 );
+const dispatcherConfig = z.object({
+  DISPATCHER_PROFILE_ID: hostId,
+  DISPATCHER_TOKEN: token,
+  DISPATCHER_PORT: port.optional(),
+  REVIEWER_MODEL_PROFILE: hostId,
+});
 const workerFields = {
   REVIEWER_WORKER_HOST_ID: hostId,
   REVIEWER_MODEL_PROFILE: hostId,
@@ -43,6 +49,7 @@ const workerConfig = z.discriminatedUnion("REVIEWER_TRANSPORT", [
   }),
 ]);
 export type AdapterConfig = z.infer<typeof adapterConfig>;
+export type DispatcherConfig = z.infer<typeof dispatcherConfig>;
 
 function parse<S extends z.ZodType>(schema: S, env: NodeJS.ProcessEnv): z.infer<S> {
   const result = schema.safeParse(env);
@@ -52,6 +59,7 @@ function parse<S extends z.ZodType>(schema: S, env: NodeJS.ProcessEnv): z.infer<
   return result.data;
 }
 export const readAdapterConfig = () => parse(adapterConfig, process.env);
+export const readDispatcherConfig = () => parse(dispatcherConfig, process.env);
 export const readWorkerConfig = () => parse(workerConfig, {
   ...process.env,
   REVIEWER_TRANSPORT: process.env.REVIEWER_TRANSPORT ?? "https",

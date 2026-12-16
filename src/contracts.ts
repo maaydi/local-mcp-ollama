@@ -25,6 +25,8 @@ export const submitArgs = z.strictObject({
   request_key: z.string().min(1).max(64),
   ...payload,
 }).refine(withinByteLimit, "Task and excerpts exceed the UTF-8 byte limit");
+export const dispatcherSubmit = submitArgs.safeExtend({ agent_id: z.literal(agentId) });
+export type DispatcherSubmit = z.infer<typeof dispatcherSubmit>;
 export const statusArgs = z.strictObject({
   job_id: jobId,
   wait_ms: z.number().int().min(0).max(5000).optional(),
