@@ -1,0 +1,26 @@
+{
+  "name": "local-mcp-ollama",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local MCP adapter for delegating work to GPU-hosted Ollama agents",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "type-check": "tsc -p tsconfig.json --noEmit",
+    "start:adapter": "node dist/adapter/index.js",
+    "test": "npm run build && node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "fastify": "^5.12.9",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.0.2"
+  }
+}
