@@ -74,7 +74,7 @@ There is no standalone constitution for this greenfield project. The architectur
 
 **4.2 — Complete cancellation and ambiguous-outcome handling** (REQ-03, REQ-05). Preserve the distinction between an accepted cancellation and confirmed drainage.
 
-- [ ] T014 [US2] [Plan:4.2] Implement worker control timeouts and same-job reconciliation in `src/dispatcher/worker-client.ts`; report `DISPATCH_UNKNOWN` if acceptance stays uncertain, and reroute only after explicit rejection before execution.
+- [x] T014 [US2] [Plan:4.2] Implement worker control timeouts and same-job reconciliation in `src/dispatcher/worker-client.ts`; report `DISPATCH_UNKNOWN` if acceptance stays uncertain, and reroute only after explicit rejection before execution.
 - [ ] T015 [US2] [Plan:4.2] Complete `delegate_cancel` and cancellation transitions in `src/adapter/tools.ts` and `src/dispatcher/jobs.ts`. Serialize cancellation with terminal results, never release an uncertain slot, and never replay old work after a dispatcher restart.
 
 ### Phase 5 — Release checks and operator handoff

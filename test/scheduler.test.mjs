@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { test } from "node:test";
+import { payloadFingerprint } from "../dist/contracts.js";
 import { createDispatcherJobs } from "../dist/dispatcher/jobs.js";
 import { createScheduler } from "../dist/dispatcher/scheduler.js";
+import { dispatchUnknown, workerControl, WorkerRejected } from "../dist/dispatcher/worker-client.js";
 
 const submit = (jobs, key) => jobs.submit({ agent_id: "reviewer", request_key: key, task: "Review this." }).status.job_id;
 const worker = (host_id, model_profile = "fast") => ({
@@ -122,21 +126,144 @@ test("health probes withdraw after three misses and never dispatch using a faile
   assert.equal(sent[0].job_id, id);
 });
 
-test("ambiguous acceptance is not replayed or routed to another replica", async (t) => {
+test("reconciliation reserves the original slot without blocking unrelated work or replaying the job", async (t) => {
   const { jobs, scheduler, found, control, sent } = fixture(t, [worker("gpu-b"), worker("gpu-c")]);
+  found.get("gpu-b").warm = true;
+  const start = control.submit;
+  const started = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  t.after(() => response.resolve());
+  control.submit = async (entry, request) => {
+    if (entry.host_id === "gpu-b") {
+      sent.push(request);
+      started.resolve();
+      await response.promise;
+      throw dispatchUnknown();
+    }
+    return start(entry, request);
+  };
+  const first = submit(jobs, "first");
+  const pending = scheduler.tick();
+  await started.promise;
+  assert.equal(jobs.status(first).state, "dispatching");
+  assert.equal(scheduler.workers().workers[0].active, 1);
+  const second = submit(jobs, "second");
+  await scheduler.tick();
+  assert.equal(jobs.status(second).host_id, "gpu-c");
+  response.resolve();
+  await pending;
+  assert.equal(jobs.status(first).failure.code, "DISPATCH_UNKNOWN");
+  assert.deepEqual(scheduler.workers().workers[0], {
+    host_id: "gpu-b", agent_ids: ["reviewer"], state: "draining", active: 1, slots: 1, parent_excluded: false,
+  });
+  assert.deepEqual(sent.map(({ job_id, host_id }) => [job_id, host_id]), [[first, "gpu-b"], [second, "gpu-c"]]);
+});
+
+test("a confirmed pre-execution rejection reroutes the same job once to a compatible replica", async (t) => {
+  const { jobs, scheduler, found, control, sent } = fixture(t, [worker("gpu-a"), worker("gpu-b"), worker("gpu-c")]);
   found.get("gpu-b").warm = true;
   const start = control.submit;
   control.submit = async (entry, request) => {
     if (entry.host_id === "gpu-b") {
       sent.push(request);
-      throw new Error("Lost response");
+      throw new WorkerRejected("WORKER_BUSY", "The worker rejected the job.");
     }
     return start(entry, request);
   };
-  const first = submit(jobs, "first");
+  const id = submit(jobs, "retry");
   await scheduler.tick();
-  assert.equal(jobs.status(first).failure.code, "DISPATCH_UNKNOWN");
-  const second = submit(jobs, "second");
-  await scheduler.tick();
-  assert.deepEqual(sent.map(({ job_id, host_id }) => [job_id, host_id]), [[first, "gpu-b"], [second, "gpu-c"]]);
+  assert.deepEqual(sent.map(({ job_id, host_id }) => [job_id, host_id]), [[id, "gpu-b"], [id, "gpu-c"]]);
+  assert.equal(jobs.status(id).host_id, "gpu-c");
+});
+
+async function workerEndpoint(t, answer) {
+  const server = createServer(answer).listen(0, "127.0.0.1");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  await once(server, "listening");
+  return { ...worker("gpu-b"), url: `http://127.0.0.1:${server.address().port}` };
+}
+
+function jobRecords() {
+  const request = {
+    job_id: randomUUID(), instance_id: randomUUID(), host_id: "gpu-b", agent_id: "reviewer", model_profile: "fast",
+    task: "Review this.", run_timeout_ms: 180_000,
+  };
+  const now = new Date().toISOString();
+  const terminal = {
+    job_id: request.job_id, host_id: request.host_id, agent_id: request.agent_id, model_profile: request.model_profile,
+    model: "test-model", state: "succeeded", submitted_at: now, started_at: now, finished_at: now,
+    result: { text: "OK", truncated: false },
+  };
+  return { request, terminal };
+}
+
+test("worker client bounds a stalled submit body and recovers its job after an initial 404", { timeout: 8000 }, async (t) => {
+  const { request, terminal } = jobRecords();
+  const observed = [];
+  const endpoint = await workerEndpoint(t, (req, res) => {
+    observed.push([req.method, req.url, req.headers["x-reviewer-instance"], req.headers["x-reviewer-payload"]]);
+    if (req.method === "POST") {
+      req.resume();
+      res.writeHead(202).write("{");
+    } else if (observed.length === 2) {
+      res.writeHead(404).end(JSON.stringify({ code: "NOT_FOUND_OR_EXPIRED", message: "Missing", retryable: false }));
+    } else {
+      res.end(JSON.stringify(terminal));
+    }
+  });
+  const start = performance.now();
+  assert.deepEqual(await workerControl.submit(endpoint, request), terminal);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed >= 1900 && elapsed < 4000, `expected a 2 s control timeout, recovered in ${elapsed} ms`);
+  const lookup = ["GET", `/v1/jobs/${request.job_id}`, request.instance_id, payloadFingerprint(request)];
+  assert.deepEqual(observed, [["POST", "/v1/jobs", undefined, undefined], lookup, lookup]);
+});
+
+test("the reconciliation window expires without a replay even for an unrecognized 409", { timeout: 16_000 }, async (t) => {
+  const { request } = jobRecords();
+  const methods = [];
+  const endpoint = await workerEndpoint(t, (req, res) => {
+    methods.push(req.method);
+    req.resume();
+    const submit = req.method === "POST";
+    res.writeHead(submit ? 409 : 404).end(JSON.stringify({
+      code: submit ? "CONFLICT" : "NOT_FOUND_OR_EXPIRED", message: "Not confirmed", retryable: false,
+    }));
+  });
+  const start = performance.now();
+  await assert.rejects(workerControl.submit(endpoint, request), { code: "DISPATCH_UNKNOWN", retryable: false });
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed >= 9900 && elapsed < 12_500, `expected a 10 s reconciliation window, got ${elapsed} ms`);
+  assert.equal(methods.filter((method) => method === "POST").length, 1);
+  assert.ok(methods.filter((method) => method === "GET").length > 1);
+});
+
+test("the worker client does not reconcile a recognized pre-execution rejection", async (t) => {
+  const { request } = jobRecords();
+  const methods = [];
+  const endpoint = await workerEndpoint(t, (req, res) => {
+    methods.push(req.method);
+    req.resume();
+    res.writeHead(409).end(JSON.stringify({ code: "WORKER_BUSY", message: "Busy", retryable: true }));
+  });
+  await assert.rejects(workerControl.submit(endpoint, request), WorkerRejected);
+  assert.deepEqual(methods, ["POST"]);
+});
+
+test("reconciliation cannot recover a job from a replacement worker instance", async (t) => {
+  const { request } = jobRecords();
+  const methods = [];
+  const endpoint = await workerEndpoint(t, (req, res) => {
+    methods.push(req.method);
+    req.resume();
+    if (req.method === "POST") return res.destroy();
+    res.writeHead(409).end(JSON.stringify({
+      code: "WORKER_INSTANCE_MISMATCH", message: "Worker replaced", retryable: false,
+    }));
+  });
+  await assert.rejects(workerControl.submit(endpoint, request), { code: "DISPATCH_UNKNOWN" });
+  assert.deepEqual(methods, ["POST", "GET"]);
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -127,7 +128,16 @@ test("the loopback HTTP worker starts without certificates and still requires it
   assert.equal((await unauthorized.json()).code, "UNAUTHORIZED");
   const authorized = await fetch(url, { headers: { authorization: `Bearer ${config.REVIEWER_TOKEN}` } });
   assert.equal(authorized.status, 200);
-  assert.equal((await authorized.json()).state, "ready");
+  const readiness = await authorized.json();
+  assert.equal(readiness.state, "ready");
+  const jobUrl = new URL(`/v1/jobs/${randomUUID()}`, endpoint);
+  const status = (instance) => fetch(jobUrl, {
+    headers: { authorization: `Bearer ${config.REVIEWER_TOKEN}`, "x-reviewer-instance": instance },
+  });
+  const stale = await status(randomUUID());
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "WORKER_INSTANCE_MISMATCH");
+  assert.equal((await status(readiness.instance_id)).status, 404);
 });
 
 test("two MCP adapters share one dispatcher queue and get results from the authenticated HTTPS worker", { timeout: 35_000 }, async (t) => {

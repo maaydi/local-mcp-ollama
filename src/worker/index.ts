@@ -55,6 +55,14 @@ app.post("/v1/jobs", async (request, reply) => {
 app.get<{ Params: { job_id: string } }>("/v1/jobs/:job_id", async (request, reply) => {
   const id = jobId.safeParse(request.params.job_id);
   if (!id.success) throw new JobError("INVALID_INPUT", "Invalid job ID.");
+  const instance = request.headers["x-reviewer-instance"];
+  if (instance !== undefined) {
+    const expected = jobId.safeParse(instance);
+    if (!expected.success) throw new JobError("INVALID_INPUT", "Invalid worker instance ID.");
+    if (expected.data !== jobs.readiness().instance_id) {
+      throw new JobError("WORKER_INSTANCE_MISMATCH", "This worker is not the expected worker instance.");
+    }
+  }
   const fingerprint = request.headers["x-reviewer-payload"];
   if (fingerprint !== undefined && (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) {
     throw new JobError("INVALID_INPUT", "Invalid reconciliation fingerprint.");
