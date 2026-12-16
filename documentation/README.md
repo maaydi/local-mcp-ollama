@@ -72,14 +72,37 @@ In VS Code, register a local command MCP server in your **user** configuration. 
 
 Replace the paths. In IntelliJ with GitHub Copilot, open MCP tool configuration from Copilot Chat's Agent mode and add the same stdio command and arguments. Both adapters must use the same local dispatcher URL and profile to share jobs.
 
-1. Select **Lead** in VS Code chat and enable `delegate_reviewer` and `delegate_status` in its tools. For this check, do not use a native subagent.
-2. Ask: “Use `delegate_reviewer` to review only this benign excerpt. Use `delegate_status` with the returned job ID and summarize the result here.”
-3. Verify both MCP calls, match the job ID across the dispatcher and B's stderr logs, and check GPU activity on B. Confirm no delegated inference ran on A. From IntelliJ, check the same job ID, then submit an overlapping review: with one Reviewer slot, one runs and one queues.
-4. If placement or admission looks wrong, call `delegate_workers` to see logical host IDs, readiness, slot counts, and parent exclusion. The tool does not return addresses or credentials.
-
 Use a unique `request_key` for each new task and poll its existing job ID until terminal. If the adapter loses the submit response and the same dispatcher is still running, retry with the **same key and payload** to recover the job ID. Do not retry automatically across a dispatcher restart. If the dispatcher loses the worker's acceptance response, it checks the original worker instance and job ID for up to 10 seconds. Only an explicit rejection before execution permits trying another compatible worker. If status reports `DISPATCH_UNKNOWN`, the original worker may have run the job and the dispatcher will not replay it. Check worker logs before submitting again.
 
 To cancel, enable `delegate_cancel` and pass the existing `job_id`. A queued job becomes `cancelled` immediately. For an active job, `cancel_requested` means the request was recorded, not that inference stopped. The worker lets inference drain, discards the answer, and keeps the slot reserved until termination is confirmed. Poll `delegate_status` on the same job ID; a failure is not confirmation of successful cancellation. Cancelling an already completed job does not change its result.
+
+## Live release checklist (T017)
+
+Use the real VS Code and IntelliJ Copilot Agent sessions, one dispatcher, and two distinct physical hosts: A for Lead and B for Reviewer. For the single-slot and outage checks, B must be the only eligible Reviewer worker. Run in an approved test window on the dedicated deployment. Use only synthetic text and inspect the tool arguments before approving each call.
+
+1. **Verify readiness and isolation.** Enable `delegate_reviewer`, `delegate_status`, and `delegate_workers` in both IDEs. Confirm B is `ready` with one slot and A is either absent from the worker list or `excluded`. On B, verify the dedicated Ollama listener is bound only to loopback. From the workstation or another approved machine outside B, verify TCP to B's Ollama port fails while the authenticated worker path is healthy. For Windows and the default Ollama port:
+   ```powershell
+   # On B: expect only loopback addresses such as 127.0.0.1 or ::1.
+   Get-NetTCPConnection -State Listen -LocalPort 11434 | Select-Object LocalAddress, LocalPort
+
+   # On the approved machine outside B: expect False. Replace the placeholder.
+   Test-NetConnection -ComputerName '<B-private-address>' -Port 11434 -InformationLevel Quiet
+   ```
+   Use the configured Ollama port if different. Check the operator's ingress and tunnel configuration for any raw Ollama forwarding; one failed TCP probe alone does not establish that there is no other exposure.
+2. **Submit from both IDEs.** Select **Lead** in VS Code. Ask it to call `delegate_reviewer` with one synthetic excerpt and return the `job_id` without waiting for the result. Inspect the actual MCP call rather than assuming it used the right tool. While that job is `running`, submit a different synthetic review from IntelliJ with a different `request_key`. Expect the second job to be `queued` while the first is running and `delegate_workers` to report one active slot on B. If the jobs do not overlap, try again; sequential successes do not verify contention. Retrieve each job by ID from the other IDE, then confirm both finish and the results appear in their original chats.
+3. **Correlate placement and context.** Match both job IDs and their state transitions across the IDE tool calls, dispatcher logs, and Reviewer's stderr on B. Record B's logical host ID, the reported model, and GPU observations on A and B during the run (`nvidia-smi -l 1` and `ollama ps` on hosts using Ollama). Confirm no delegated call reached A; GPU activity on A can be the parent workload. Use distinct synthetic markers in an approved excerpt and in nearby content that was not approved. The MCP arguments must contain only the explicit task and approved excerpt. If an approved local trace of B's worker-to-Ollama `/api/chat` request is available, check that its user message contains exactly that task and excerpt, not the excluded marker or additional workspace text. Without that trace, mark the downstream context check unverified; an answer that omits the excluded marker is not evidence that it wasn't sent.
+4. **Verify outage and recovery.** Let both jobs finish and confirm the test worker is idle. Stop only the dedicated Reviewer worker on B, leaving the dispatcher and both IDEs running. Wait until `delegate_workers` shows B as `offline`; the dispatcher allows three failed probes before withdrawing it. Submit a new synthetic request from each IDE. Each must return `NO_HEALTHY_WORKER` and must not run on A or a substitute. Restore B using the normal startup procedure, including restarting its dedicated Ollama instance if it still has a loaded model. Wait for `ready` and verify a new request with a fresh key completes on B.
+
+Record each line as **pass**, **fail**, or **unverified**. Keep the evidence local and share only redacted summaries; do not attach tokens, request bodies, or unredacted logs.
+
+| Check | Evidence to record |
+|---|---|
+| IDE invocation and shared queue | IDE and Copilot versions, both job IDs, overlapping states, one active slot, and status visible from both IDEs |
+| Placement and traceability | Job IDs matched across IDEs, dispatcher, and worker; logical host, model, and per-host GPU observations |
+| Approved context and raw Ollama isolation | Whether MCP and local Ollama request checks passed, listener scope, outside TCP test result, and whether raw Ollama forwarding was absent |
+| Offline and recovery | `offline` state, error code from each IDE, no fallback, and post-recovery job ID on B |
+
+Mark T017 complete only after all four checks pass. The automated fake-Ollama suite does not replace this checklist.
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)
