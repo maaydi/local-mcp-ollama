@@ -10,22 +10,38 @@ const config = {
   DISPATCHER_PORT: 0,
   REVIEWER_MODEL_PROFILE: "fast",
   REVIEWER_PARENT_HOST_ID: "gpu-a",
-  DISPATCHER_WORKERS: [{
-    host_id: "gpu-b", agent_id: "reviewer", model_profile: "fast",
-    url: "https://reviewer.example.invalid", token: "synthetic-token",
-  }],
+  DISPATCHER_WORKERS: [
+    {
+      host_id: "gpu-b",
+      agent_id: "reviewer",
+      model_profile: "fast",
+      url: "https://reviewer.example.invalid",
+      token: "synthetic-token",
+    },
+  ],
 };
 const busyWorker = {
   async probe({ host_id, agent_id, model_profile }) {
-    return { host_id, agent_id, model_profile, instance_id: randomUUID(), state: "busy" };
+    return {
+      host_id,
+      agent_id,
+      model_profile,
+      instance_id: randomUUID(),
+      state: "busy",
+    };
   },
 };
+
 const headers = {
   authorization: `Bearer ${config.DISPATCHER_TOKEN}`,
   "content-type": "application/json",
   "x-delegation-profile": config.DISPATCHER_PROFILE_ID,
 };
-const review = { agent_id: "reviewer", request_key: "first", task: "Review this private excerpt." };
+const review = {
+  agent_id: "reviewer",
+  request_key: "first",
+  task: "Review this private excerpt.",
+};
 
 test("the loopback dispatcher authenticates before admission and shares one bounded queue", async (t) => {
   const messages = t.mock.method(console, "error", () => {});
@@ -34,12 +50,21 @@ test("the loopback dispatcher authenticates before admission and shares one boun
   const base = await listen();
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
   const submit = (body, options = headers) =>
-    fetch(`${base}/v1/jobs`, { method: "POST", headers: options, body: JSON.stringify(body) });
+    fetch(`${base}/v1/jobs`, {
+      method: "POST",
+      headers: options,
+      body: JSON.stringify(body),
+    });
 
-  const unauthorized = await submit(review, { "content-type": "application/json" });
+  const unauthorized = await submit(review, {
+    "content-type": "application/json",
+  });
   assert.equal(unauthorized.status, 401);
   assert.equal((await unauthorized.json()).code, "UNAUTHORIZED");
-  const forbidden = await submit(review, { ...headers, "x-delegation-profile": "other" });
+  const forbidden = await submit(review, {
+    ...headers,
+    "x-delegation-profile": "other",
+  });
   assert.equal(forbidden.status, 403);
   assert.equal((await forbidden.json()).code, "FORBIDDEN");
   for (const body of [
@@ -56,11 +81,18 @@ test("the loopback dispatcher authenticates before admission and shares one boun
   const concurrent = await Promise.all([submit(review), submit(review)]);
   assert.deepEqual(concurrent.map((r) => r.status).sort(), [200, 202]);
   const [accepted, replay] = await Promise.all(concurrent.map((r) => r.json()));
-  assert.deepEqual(accepted, { job_id: accepted.job_id, agent_id: "reviewer", state: "queued" });
+  assert.deepEqual(accepted, {
+    job_id: accepted.job_id,
+    agent_id: "reviewer",
+    state: "queued",
+  });
   assert.deepEqual(replay, accepted);
 
-  const additional = await Promise.all(Array.from({ length: 10 }, (_, n) =>
-    submit({ ...review, request_key: `client-${n}` })));
+  const additional = await Promise.all(
+    Array.from({ length: 10 }, (_, n) =>
+      submit({ ...review, request_key: `client-${n}` }),
+    ),
+  );
   assert.equal(additional.filter((r) => r.status === 202).length, 9);
   assert.equal(additional.filter((r) => r.status === 429).length, 1);
   for (const r of additional) {
@@ -74,9 +106,18 @@ test("the loopback dispatcher authenticates before admission and shares one boun
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).code, "CONFLICT");
 
-  const read = (id, options = headers) => fetch(`${base}/v1/jobs/${id}`, { headers: options });
+  const read = (id, options = headers) =>
+    fetch(`${base}/v1/jobs/${id}`, { headers: options });
   assert.equal((await read(accepted.job_id, {})).status, 401);
-  assert.equal((await read(accepted.job_id, { ...headers, "x-delegation-profile": "other" })).status, 403);
+  assert.equal(
+    (
+      await read(accepted.job_id, {
+        ...headers,
+        "x-delegation-profile": "other",
+      })
+    ).status,
+    403,
+  );
   const missing = await read(randomUUID());
   assert.equal(missing.status, 404);
   assert.equal((await missing.json()).code, "NOT_FOUND_OR_EXPIRED");
@@ -86,7 +127,9 @@ test("the loopback dispatcher authenticates before admission and shares one boun
   assert.equal(new Date(submitted_at).toISOString(), submitted_at);
   assert.deepEqual(snapshot, { ...accepted, model_profile: "fast" });
 
-  const log = JSON.stringify(messages.mock.calls.map(({ arguments: args }) => args));
+  const log = JSON.stringify(
+    messages.mock.calls.map(({ arguments: args }) => args),
+  );
   assert.match(log, new RegExp(accepted.job_id));
   assert.ok(!log.includes(review.task));
   assert.ok(!log.includes(config.DISPATCHER_TOKEN));
@@ -98,8 +141,13 @@ test("status wait returns a completed result without leaking input or changing t
   t.after(() => app.close());
   const { job_id } = jobs.submit(review).status;
   const path = `/v1/jobs/${job_id}`;
-  assert.equal((await app.inject({ url: `${path}?wait_ms=5001`, headers })).statusCode, 400);
-  const pending = app.inject({ url: `${path}?wait_ms=1000`, headers }).then((response) => response);
+  assert.equal(
+    (await app.inject({ url: `${path}?wait_ms=5001`, headers })).statusCode,
+    400,
+  );
+  const pending = app
+    .inject({ url: `${path}?wait_ms=1000`, headers })
+    .then((response) => response);
   await new Promise((resolve) => setTimeout(resolve, 50));
   const work = jobs.beginDispatch(job_id);
   assert.equal(work.task, review.task);
@@ -125,9 +173,15 @@ test("the cancellation API removes queued work, retains its request key, and aut
   const { job_id } = jobs.submit(review).status;
   const { "content-type": _, ...auth } = headers;
   const cancel = (id = job_id, requestHeaders = auth) =>
-    fetch(`${base}/v1/jobs/${id}/cancel`, { method: "POST", headers: requestHeaders });
+    fetch(`${base}/v1/jobs/${id}/cancel`, {
+      method: "POST",
+      headers: requestHeaders,
+    });
   assert.equal((await cancel(job_id, {})).status, 401);
-  assert.equal((await cancel(job_id, { ...auth, "x-delegation-profile": "other" })).status, 403);
+  assert.equal(
+    (await cancel(job_id, { ...auth, "x-delegation-profile": "other" })).status,
+    403,
+  );
   assert.equal((await cancel("invalid")).status, 400);
   assert.equal((await cancel(randomUUID())).status, 404);
   assert.equal(jobs.status(job_id).state, "queued");
@@ -137,7 +191,8 @@ test("the cancellation API removes queued work, retains its request key, and aut
     assert.deepEqual(await response.json(), { job_id, state: "cancelled" });
   }
   const status = await fetch(`${base}/v1/jobs/${job_id}?wait_ms=5000`, {
-    headers: auth, signal: AbortSignal.timeout(2000),
+    headers: auth,
+    signal: AbortSignal.timeout(2000),
   });
   assert.equal((await status.json()).state, "cancelled");
   assert.equal(jobs.beginDispatch(job_id), undefined);
@@ -170,7 +225,10 @@ test("cancellation and terminal commits are serialized and never expose a cancel
   const completed = job("result-first");
   jobs.recordWorkerStatus(workerResult(completed));
   assert.equal(jobs.cancel(completed).state, "succeeded");
-  assert.deepEqual(jobs.status(completed).result, workerResult(completed).result);
+  assert.deepEqual(
+    jobs.status(completed).result,
+    workerResult(completed).result,
+  );
 });
 
 test("a fresh dispatcher does not recover or replay jobs from the previous process", async (t) => {
@@ -180,12 +238,16 @@ test("a fresh dispatcher does not recover or replay jobs from the previous proce
   await first.app.ready();
   const running = first.jobs.submit(review).status.job_id;
   first.jobs.beginDispatch(running);
-  const queued = first.jobs.submit({ ...review, request_key: "queued" }).status.job_id;
+  const queued = first.jobs.submit({ ...review, request_key: "queued" }).status
+    .job_id;
   await first.app.close();
   const restarted = createDispatcher(config, worker);
   t.after(() => restarted.app.close());
   for (const id of [running, queued]) {
-    const status = await restarted.app.inject({ url: `/v1/jobs/${id}`, headers });
+    const status = await restarted.app.inject({
+      url: `/v1/jobs/${id}`,
+      headers,
+    });
     assert.equal(status.statusCode, 404);
   }
   assert.deepEqual(restarted.jobs.queued(), []);
@@ -196,14 +258,27 @@ test("admission distinguishes no eligible binding from an eligible but unavailab
   t.mock.method(console, "error", () => {});
   const matching = config.DISPATCHER_WORKERS[0];
   for (const [worker, code] of [
-    [{ ...matching, host_id: config.REVIEWER_PARENT_HOST_ID }, "NO_ELIGIBLE_WORKER"],
+    [
+      { ...matching, host_id: config.REVIEWER_PARENT_HOST_ID },
+      "NO_ELIGIBLE_WORKER",
+    ],
     [matching, "NO_HEALTHY_WORKER"],
   ]) {
-    const { app, jobs } = createDispatcher({ ...config, DISPATCHER_WORKERS: [worker] }, {
-      async probe() { throw new Error("Offline"); },
-    });
+    const { app, jobs } = createDispatcher(
+      { ...config, DISPATCHER_WORKERS: [worker] },
+      {
+        async probe() {
+          throw new Error("Offline");
+        },
+      },
+    );
     t.after(() => app.close());
-    const response = await app.inject({ method: "POST", url: "/v1/jobs", headers, payload: review });
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/jobs",
+      headers,
+      payload: review,
+    });
     assert.equal(response.statusCode, 503);
     assert.equal(response.json().code, code);
     assert.deepEqual(jobs.queued(), []);
@@ -213,8 +288,15 @@ test("admission distinguishes no eligible binding from an eligible but unavailab
 function workerResult(id) {
   const time = "2026-01-01T00:00:00.000Z";
   return {
-    job_id: id, agent_id: "reviewer", model_profile: "fast", model: "test-model", host_id: "gpu-b",
-    submitted_at: time, started_at: time, finished_at: time, state: "succeeded",
+    job_id: id,
+    agent_id: "reviewer",
+    model_profile: "fast",
+    model: "test-model",
+    host_id: "gpu-b",
+    submitted_at: time,
+    started_at: time,
+    finished_at: time,
+    state: "succeeded",
     result: { text: "Looks good.", truncated: false },
   };
 }
@@ -249,10 +331,17 @@ test("terminal retention evicts by finish order and cannot be overwritten by lat
     jobs.beginDispatch(id);
     jobs.recordWorkerStatus(workerResult(id));
   }
-  assert.equal(jobs.recordWorkerStatus({ ...workerResult(first), result: { text: "Late", truncated: false } }), false);
+  assert.equal(
+    jobs.recordWorkerStatus({
+      ...workerResult(first),
+      result: { text: "Late", truncated: false },
+    }),
+    false,
+  );
   assert.equal(jobs.status(first).result.text, "Looks good.");
   for (let n = 0; n < 99; n++) {
-    const id = jobs.submit({ ...review, request_key: `result-${n}` }).status.job_id;
+    const id = jobs.submit({ ...review, request_key: `result-${n}` }).status
+      .job_id;
     jobs.beginDispatch(id);
     jobs.recordWorkerStatus(workerResult(id));
   }

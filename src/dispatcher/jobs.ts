@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { agentId, JobError, payloadFingerprint, type DispatcherJobStatus, type DispatcherSubmit, type JobStatus } from "../contracts.js";
-
+import {
+  agentId,
+  JobError,
+  payloadFingerprint,
+  type DispatcherJobStatus,
+  type DispatcherSubmit,
+  type JobStatus,
+} from "../contracts.js";
+// TODO this hardcoded config should be moved to config file .env file
 const queueLimit = 10;
 const queueTimeoutMs = 60_000;
 const retentionLimit = 100;
@@ -14,7 +21,10 @@ interface Entry {
   status: DispatcherJobStatus;
 }
 
-export function createDispatcherJobs(modelProfile: string, now = () => performance.now()) {
+export function createDispatcherJobs(
+  modelProfile: string,
+  now = () => performance.now(),
+) {
   const jobs = new Map<string, Entry>();
   const requests = new Map<string, Entry>();
   const queue = new Map<Entry, { review: Review; deadline: number }>();
@@ -22,11 +32,19 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
   let timer: NodeJS.Timeout | undefined;
 
   function log(status: DispatcherJobStatus) {
-    console.error(JSON.stringify({
-      event: "dispatcher_job", job_id: status.job_id, agent_id: status.agent_id,
-      state: status.state, ...("host_id" in status && { host_id: status.host_id, model: status.model }),
-      ...(status.state === "failed" && { code: status.failure.code }),
-    }));
+    console.error(
+      JSON.stringify({
+        event: "dispatcher_job",
+        job_id: status.job_id,
+        agent_id: status.agent_id,
+        state: status.state,
+        ...("host_id" in status && {
+          host_id: status.host_id,
+          model: status.model,
+        }),
+        ...(status.state === "failed" && { code: status.failure.code }),
+      }),
+    );
   }
 
   function finish(entry: Entry, status: TerminalStatus, time: number) {
@@ -37,8 +55,13 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
 
   function finishCancelled(entry: Entry) {
     const { status } = entry;
-    if (status.state !== "queued" && status.state !== "cancel_requested") return;
-    finish(entry, { ...status, state: "cancelled", finished_at: new Date().toISOString() }, now());
+    if (status.state !== "queued" && status.state !== "cancel_requested")
+      return;
+    finish(
+      entry,
+      { ...status, state: "cancelled", finished_at: new Date().toISOString() },
+      now(),
+    );
     maintain();
   }
 
@@ -48,10 +71,19 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
     for (const [entry, work] of queue) {
       if (work.deadline > time) break;
       queue.delete(entry);
-      finish(entry, {
-        ...entry.status, state: "failed", finished_at: new Date().toISOString(),
-        failure: { code: "QUEUE_TIMEOUT", message: "No Reviewer slot opened before the queue deadline." },
-      }, time);
+      finish(
+        entry,
+        {
+          ...entry.status,
+          state: "failed",
+          finished_at: new Date().toISOString(),
+          failure: {
+            code: "QUEUE_TIMEOUT",
+            message: "No Reviewer slot opened before the queue deadline.",
+          },
+        },
+        time,
+      );
     }
     for (const [entry, deadline] of terminal) {
       if (deadline > time && terminal.size <= retentionLimit) break;
@@ -63,27 +95,42 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
       queue.values().next().value?.deadline ?? Infinity,
       terminal.values().next().value ?? Infinity,
     );
-    timer = Number.isFinite(next) ? setTimeout(maintain, Math.max(1, Math.ceil(next - time))).unref() : undefined;
+    timer = Number.isFinite(next)
+      ? setTimeout(maintain, Math.max(1, Math.ceil(next - time))).unref()
+      : undefined;
   }
 
   return {
-    submit({ request_key, task, context }: DispatcherSubmit, admit?: () => void) {
+    submit(
+      { request_key, task, context }: DispatcherSubmit,
+      admit?: () => void,
+    ) {
       maintain();
       const review = { task, context };
       const fingerprint = payloadFingerprint(review);
       const existing = requests.get(request_key);
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
-          throw new JobError("CONFLICT", "The request key was already used with different content.");
+          throw new JobError(
+            "CONFLICT",
+            "The request key was already used with different content.",
+          );
         }
         return { status: existing.status, replay: true };
       }
       admit?.();
       if (queue.size >= queueLimit) {
-        throw new JobError("QUEUE_FULL", "Reviewer queue is full. Try again after a slot opens.", true);
+        throw new JobError(
+          "QUEUE_FULL",
+          "Reviewer queue is full. Try again after a slot opens.",
+          true,
+        );
       }
       const status = {
-        job_id: randomUUID(), agent_id: agentId, state: "queued", model_profile: modelProfile,
+        job_id: randomUUID(),
+        agent_id: agentId,
+        state: "queued",
+        model_profile: modelProfile,
         submitted_at: new Date().toISOString(),
       } as const;
       const entry = { requestKey: request_key, fingerprint, status };
@@ -120,8 +167,14 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
     },
     queued() {
       maintain();
-      return Array.from(queue.keys(), ({ status: { job_id, agent_id, model_profile } }) =>
-        ({ job_id, agent_id, model_profile }));
+      return Array.from(
+        queue.keys(),
+        ({ status: { job_id, agent_id, model_profile } }) => ({
+          job_id,
+          agent_id,
+          model_profile,
+        }),
+      );
     },
     beginDispatch(id: string) {
       maintain();
@@ -134,26 +187,54 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
       entry.status = status;
       maintain();
       log(status);
-      return { job_id: id, agent_id: status.agent_id, model_profile: status.model_profile, ...work.review };
+      return {
+        job_id: id,
+        agent_id: status.agent_id,
+        model_profile: status.model_profile,
+        ...work.review,
+      };
     },
     recordWorkerStatus(report: JobStatus) {
       const entry = jobs.get(report.job_id);
-      if (!entry || entry.status.state === "queued" || "finished_at" in entry.status) return false;
+      if (
+        !entry ||
+        entry.status.state === "queued" ||
+        "finished_at" in entry.status
+      )
+        return false;
       const current = entry.status;
-      if (report.agent_id !== current.agent_id || report.model_profile !== current.model_profile ||
-          ("host_id" in current && current.host_id !== undefined &&
-            (report.host_id !== current.host_id || report.model !== current.model))) {
-        throw new JobError("WORKER_PROTOCOL_ERROR", "Worker status does not match the dispatched job.");
+      if (
+        report.agent_id !== current.agent_id ||
+        report.model_profile !== current.model_profile ||
+        ("host_id" in current &&
+          current.host_id !== undefined &&
+          (report.host_id !== current.host_id ||
+            report.model !== current.model))
+      ) {
+        throw new JobError(
+          "WORKER_PROTOCOL_ERROR",
+          "Worker status does not match the dispatched job.",
+        );
       }
       const status = { ...report, submitted_at: current.submitted_at };
       if (!("finished_at" in status)) {
-        const state = current.state === "cancel_requested" ? "cancel_requested" : status.state;
-        if (state !== current.state || !("host_id" in current) || current.host_id === undefined) {
+        const state =
+          current.state === "cancel_requested"
+            ? "cancel_requested"
+            : status.state;
+        if (
+          state !== current.state ||
+          !("host_id" in current) ||
+          current.host_id === undefined
+        ) {
           entry.status = { ...status, state };
           log(entry.status);
         }
       } else {
-        if (current.state === "cancel_requested" && status.state === "succeeded") {
+        if (
+          current.state === "cancel_requested" &&
+          status.state === "succeeded"
+        ) {
           const { result: _, ...metadata } = status;
           finish(entry, { ...metadata, state: "cancelled" }, now());
         } else {
@@ -165,11 +246,22 @@ export function createDispatcherJobs(modelProfile: string, now = () => performan
     },
     failDispatch(id: string, error: JobError) {
       const entry = jobs.get(id);
-      if (!entry || entry.status.state === "queued" || "finished_at" in entry.status) return;
-      finish(entry, {
-        ...entry.status, state: "failed", finished_at: new Date().toISOString(),
-        failure: { code: error.code, message: error.message },
-      }, now());
+      if (
+        !entry ||
+        entry.status.state === "queued" ||
+        "finished_at" in entry.status
+      )
+        return;
+      finish(
+        entry,
+        {
+          ...entry.status,
+          state: "failed",
+          finished_at: new Date().toISOString(),
+          failure: { code: error.code, message: error.message },
+        },
+        now(),
+      );
       maintain();
     },
     close() {

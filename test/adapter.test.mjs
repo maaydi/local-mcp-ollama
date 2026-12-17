@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
-const adapter = fileURLToPath(new URL("../dist/adapter/index.js", import.meta.url));
+const adapter = fileURLToPath(
+  new URL("../dist/adapter/index.js", import.meta.url),
+);
 const env = {
   DISPATCHER_URL: "http://127.0.0.1:8765",
   DISPATCHER_PROFILE_ID: "lead",
@@ -13,28 +15,56 @@ const env = {
 };
 
 for (const mode of ["legacy", "modern"]) {
-  test(`MCP adapter accepts a ${mode} stdio handshake`, { timeout: 10_000 }, async (t) => {
-    const client = new Client({ name: "adapter-test", version: "1.0.0" },
-      mode === "modern" ? { versionNegotiation: { mode: "auto" } } : undefined,
-    );
-    const transport = new StdioClientTransport({ command: process.execPath, args: [adapter], env });
-    t.after(() => client.close());
-    await client.connect(transport);
+  test(
+    `MCP adapter accepts a ${mode} stdio handshake`,
+    { timeout: 10_000 },
+    async (t) => {
+      const client = new Client(
+        { name: "adapter-test", version: "1.0.0" },
+        mode === "modern"
+          ? { versionNegotiation: { mode: "auto" } }
+          : undefined,
+      );
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [adapter],
+        env,
+      });
+      t.after(() => client.close());
+      await client.connect(transport);
 
-    assert.equal(client.getServerVersion()?.name, "local-mcp-ollama");
-    assert.equal(client.getDiscoverResult() !== undefined, mode === "modern");
-    const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name).sort(), ["delegate_cancel", "delegate_reviewer", "delegate_status", "delegate_workers"]);
-  });
+      assert.equal(client.getServerVersion()?.name, "local-mcp-ollama");
+      assert.equal(client.getDiscoverResult() !== undefined, mode === "modern");
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map(({ name }) => name).sort(), [
+        "delegate_cancel",
+        "delegate_reviewer",
+        "delegate_status",
+        "delegate_workers",
+      ]);
+    },
+  );
 }
 
 test("the adapter refuses a non-loopback dispatcher endpoint", () => {
-  assert.throws(() => execFileSync(process.execPath, [adapter], {
-    env: { ...process.env, ...env, DISPATCHER_URL: "http://192.0.2.1:8765" },
-    stdio: "pipe", timeout: 5000,
-  }), (error) => {
-    assert.equal(error.status, 1);
-    assert.match(error.stderr.toString(), /Missing or invalid configuration: DISPATCHER_URL/);
-    return true;
-  });
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [adapter], {
+        env: {
+          ...process.env,
+          ...env,
+          DISPATCHER_URL: "http://192.0.2.1:8765",
+        },
+        stdio: "pipe",
+        timeout: 5000,
+      }),
+    (error) => {
+      assert.equal(error.status, 1);
+      assert.match(
+        error.stderr.toString(),
+        /Missing or invalid configuration: DISPATCHER_URL/,
+      );
+      return true;
+    },
+  );
 });
