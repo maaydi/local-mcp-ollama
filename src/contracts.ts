@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 export const agentId = "reviewer";
-export const runTimeoutMs = 180_000;
+export const runTimeoutMs = 180_000; // TODO 3 same this should be configurable
 export const inputBytes = 16 * 1024; // TODO make this configurable 16Kb is good for small model context but it could be 32K, 64K, 128Kb and more.
 export const outputBytes = 8 * 1024; // TODO same here this should be configurable based on model context size
 export const hostId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);

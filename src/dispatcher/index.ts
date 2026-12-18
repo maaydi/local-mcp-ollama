@@ -164,8 +164,6 @@ export function createDispatcher(
   return { app, jobs, listen };
 }
 
-if (import.meta.main) {
-  const { listen } = createDispatcher(readDispatcherConfig());
-  const address = await listen();
-  console.error(`Dispatcher listening at ${address}`);
-}
+const { listen } = createDispatcher(readDispatcherConfig());
+const address = await listen();
+console.error(`Dispatcher listening at ${address}`);
