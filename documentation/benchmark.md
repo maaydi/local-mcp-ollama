@@ -65,7 +65,21 @@ All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.
 
 Copilot noticed the problem and did not apply the patch. It then moved the test and wrote the fix in the project itself. Both tests pass there, but that is not a result of `delegate_apply`.
 
-**Still to show:** a run in which Coder's own last `test` has exit code 0, and a manual run agrees after applying.
+## Coder with commands, live run (Milestone C)
+
+**2026-12-25, later the same day**, `muse-glimmer-1.5:30b` with a 32,768-token context and `low` thinking. The project was corrected first: `total` was restored, and the test was committed as `src/basket.test.ts`. One of its two tests then failed, because `total` accepted a negative price. From Copilot, the project owner asked Coder to fix the code and not the test. This was one run.
+
+| Check | Result |
+|---|---|
+| Coding task | Correct: `total` now rejects negative prices and rounds as before. Only `src/basket.ts` changed. |
+| Command run by Coder | `test` in the container, exit code 0, with no file changed afterwards |
+| Review with `delegate_changes` | The diff shown by Copilot matched the saved patch |
+| Before applying | Project unchanged; no isolated copies left |
+| `delegate_apply` | Only `src/basket.ts` changed, and by checksum it is the file Coder produced. Nothing was staged or committed. |
+| Tests in the project after applying | 2 of 2 passed, the same result Coder reported |
+| Approval prompt before applying | None: the project owner had set the IDE to allow all tools |
+
+**Limits of this result:** one small change with one short test file, no `setup` step, and one IDE. Coder ran the test once, after its edit, so it did not see the failure itself. A real model that reads a failing test and corrects its own edit has not been shown yet.
 
 ## Ollama behavior (T020)
 

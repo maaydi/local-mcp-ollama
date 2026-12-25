@@ -172,7 +172,7 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 
 ### Coder
 
-`delegate_coder` carries out one small task in the copy. It can only run tests if you [set up commands](#commands-and-tests); otherwise treat every change as untested. It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project, without commands. With commands, [one live attempt](./benchmark.md#coder-with-commands-first-live-attempt-milestone-c) ran the tests but could not pass, because the test project was set up wrongly.
+`delegate_coder` carries out one small task in the copy. It can only run tests if you [set up commands](#commands-and-tests); otherwise treat every change as untested. With a real model, it has made two small fixes in a synthetic project: [one without commands](./benchmark.md#coder-live-run-t037-t038) and [one that it tested itself](./benchmark.md#coder-with-commands-live-run-milestone-c). Larger tasks have not been tried yet.
 
 1. `delegate_coder` starts the job. `delegate_status` reports `changed_files` once it ends. A job that failed or was cancelled also keeps the work it had done.
 2. `delegate_changes` returns the changed files, warnings, and the diff. Look at every warning: it marks files that can run code, such as CI, IDE, and package-script files, and binary files that the diff cannot show. `ignored` lists new files that are left out because of `.gitignore`.
@@ -180,7 +180,7 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 
 - Applying is all or nothing. Your own edits elsewhere in the same file are kept. If an edit conflicts, or a new file already exists, you get `CHANGES_CONFLICT` and nothing changes.
 - The changes of a job can be applied once. To go back, undo them with git or your IDE's local history.
-- **Keep your IDE's approval on for `delegate_apply`.** The tool is marked as changing files, but the IDE decides whether to ask you. The dispatcher cannot tell whether a person agreed.
+- **Keep your IDE's approval on for `delegate_apply`.** The tool is marked as changing files, but the IDE decides whether to ask you. If you allow all tools, it does not ask, and the Lead agent can apply changes you have not reviewed. The dispatcher cannot tell whether a person agreed.
 - Changes stay in the data directory for 7 days, as plain text and also after a restart. They contain your code.
 - Files handled by a filter such as Git LFS cannot be changed, because filters are switched off: applying reports a conflict.
 
