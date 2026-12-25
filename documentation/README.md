@@ -56,6 +56,16 @@ ngrok http http://127.0.0.1:9443 --inspect=false --traffic-policy-file=reviewer-
 
 Configure the policy to [allow only the workstation's public egress IPs](https://ngrok.com/docs/gateway/traffic-policy/actions/restrict-ips). The worker still requires the bearer token. Do not send sensitive excerpts if ngrok must not see them; use the private HTTPS setup instead.
 
+### Optional: host B on Kaggle
+
+[`worker-ngrok.ipynb`](../notebooks/worker-ngrok.ipynb) sets up Ollama, the worker, and the tunnel on a Kaggle machine with two T4s. Only the worker is exposed; the notebook closes the tunnel if the worker answers without its token.
+
+1. Import the notebook in Kaggle, add the secrets listed at the top, and choose **Run All**. It builds the worker from the GitHub branch in `BRANCH`, so push your changes first.
+2. In `dispatcher.env` on the workstation, set this worker's `url` in `DISPATCHER_WORKERS` to the address the notebook prints, without a slash at the end. Its `host_id`, `token`, and `model_profile` must match the notebook.
+3. Stop any worker with the same host ID on the workstation, then restart the dispatcher. `delegate_workers` should show the worker as `ready`.
+
+[`ollama-ngrok.ipynb`](../notebooks/ollama-ngrok.ipynb) exposes Ollama itself, behind a password, for other tools. Do not use it for this worker.
+
 ## Workstation: start one dispatcher
 
 After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, HTTPS origin, worker bearer token, `agent_ids`, and model profile. The older `agent_id` with a single agent still works. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting the dispatcher so it trusts the worker certificate. Do not disable certificate validation.
