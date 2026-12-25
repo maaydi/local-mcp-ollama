@@ -52,6 +52,21 @@ All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.
 
 **Limits of this result:** one single-line change in a project of five source files. Conflicts, rollback, and changes across several files are tested only with a fake model or without one. Whether the IDE asked for approval before applying was not recorded.
 
+## Coder with commands, first live attempt (Milestone C)
+
+**2026-12-25.** From Copilot, the project owner asked Coder to fix a failing test in the same synthetic project, with a `test` command configured. **The attempt did not reach Milestone C, because the project was set up wrongly:** the test had been saved over `src/basket.ts`, so the function was gone and `src/basket.test.ts`, the file the command runs, did not exist. No edit to the code alone could make the command pass.
+
+| Check | Result |
+|---|---|
+| Commands run by a real model | `test` ran twice in the container and ended with exit code 1 both times |
+| Reported state | Correct: the first run was marked as out of date and the last as current. Neither was reported as a pass. |
+| Proposed change | Only `src/basket.ts`: a new `total` that rejects negative prices, placed above the misplaced tests |
+| Before applying | The patch was not applied, and no isolated copies were left |
+
+Copilot noticed the problem and did not apply the patch. It then moved the test and wrote the fix in the project itself. Both tests pass there, but that is not a result of `delegate_apply`.
+
+**Still to show:** a run in which Coder's own last `test` has exit code 0, and a manual run agrees after applying.
+
 ## Ollama behavior (T020)
 
 **2026-12-25, same host and version**, with synthetic prompts through the tunnel. Each check ran once.

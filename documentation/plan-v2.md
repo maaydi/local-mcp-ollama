@@ -165,7 +165,7 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 - [x] T041 Expose `run_command` for the workspace's named commands. Return the exit code and the start and end of long output.
 - [x] T042 Record each command, exit code, and whether files changed afterwards, and report that in status and `delegate_changes`. A stale pass must not look current. **Result:** the dispatcher records the files as a git tree before each command and compares it with the final tree. A command that changes files itself also counts as out of date. Coder cannot edit what setup installed, because such a change would affect tests without being in the diff; a command still could.
 
-**Milestone C:** the Coder fixes a failing test, reruns it, and the reported pass matches a manual run after applying. **Not reached yet:** an automated test does exactly this with a real container, but with a scripted model. It still needs a live run with a real model from an IDE.
+**Milestone C:** the Coder fixes a failing test, reruns it, and the reported pass matches a manual run after applying. **Not reached yet:** an automated test does exactly this with a real container, but with a scripted model. A [first live attempt](./benchmark.md#coder-with-commands-first-live-attempt-milestone-c) ran the test command with a real model, but the test project was set up wrongly, so the test could not pass. It needs another live run.
 
 ### Phase 5 — Release
 

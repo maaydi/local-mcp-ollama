@@ -172,7 +172,7 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 
 ### Coder
 
-`delegate_coder` carries out one small task in the copy. It can only run tests if you [set up commands](#commands-and-tests); otherwise treat every change as untested. It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project, without commands. Running commands has not been tried with a real model yet.
+`delegate_coder` carries out one small task in the copy. It can only run tests if you [set up commands](#commands-and-tests); otherwise treat every change as untested. It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project, without commands. With commands, [one live attempt](./benchmark.md#coder-with-commands-first-live-attempt-milestone-c) ran the tests but could not pass, because the test project was set up wrongly.
 
 1. `delegate_coder` starts the job. `delegate_status` reports `changed_files` once it ends. A job that failed or was cancelled also keeps the work it had done.
 2. `delegate_changes` returns the changed files, warnings, and the diff. Look at every warning: it marks files that can run code, such as CI, IDE, and package-script files, and binary files that the diff cannot show. `ignored` lists new files that are left out because of `.gitignore`.
