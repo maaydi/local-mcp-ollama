@@ -24,8 +24,10 @@ const repeated =
   "You already made this exact call. Use the earlier result, try something else, or give your answer.";
 const emptyReply =
   "Your reply was empty. Call a tool, or give your answer as text.";
+const cutOff =
+  "Your reply was cut off because it was too long. Take a smaller step, such as one short edit.";
 const wrapUp =
-  "Stop now and do not call any more tools. Answer with what you have found so far, and say what you could not confirm.";
+  "Stop now and do not call any more tools. Answer with what you have found or changed so far, and say what is unfinished or not confirmed.";
 
 const stopErrors: Record<StopReason, [code: string, message: string]> = {
   turn_limit: [
@@ -196,7 +198,7 @@ export async function runLoop({
     stoppedBy = stopReason();
     if (stoppedBy) messages.push({ role: "user", content: wrapUp });
     else if (calls.length === 0)
-      messages.push({ role: "user", content: emptyReply });
+      messages.push({ role: "user", content: truncated ? cutOff : emptyReply });
     if (used() > shortenAbove) shorten(shortenTo);
   }
 }

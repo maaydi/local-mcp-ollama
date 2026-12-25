@@ -49,7 +49,7 @@ export const agentSubmitArgs = submitArgs.safeExtend({
 });
 export const dispatcherSubmit = z.discriminatedUnion("agent_id", [
   submitArgs.safeExtend({ agent_id: z.literal(agentId) }),
-  agentSubmitArgs.safeExtend({ agent_id: z.literal("explorer") }),
+  agentSubmitArgs.safeExtend({ agent_id: turnAgent }),
 ]);
 export type DispatcherSubmit = z.infer<typeof dispatcherSubmit>;
 export type AgentSubmission = Omit<
@@ -60,6 +60,15 @@ export const cancelArgs = z.strictObject({ job_id: jobId });
 export const statusArgs = cancelArgs.extend({
   wait_ms: z.number().int().min(0).max(30_000).optional(),
 });
+export const changesArgs = cancelArgs.extend({
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("next_offset from the previous page of the same diff"),
+});
+export const applyArgs = cancelArgs;
 export const runRequest = z
   .strictObject({
     job_id: jobId,
@@ -223,13 +232,14 @@ const progress = z.strictObject({
 });
 export type AgentProgress = z.infer<typeof progress>;
 
-const delegatedAgent = agentName.extract([agentId, "explorer"]);
 // workspace and progress are only set for agents that use a workspace.
 const dispatcherFields = {
   ...dispatcherJobFields,
-  agent_id: delegatedAgent,
+  agent_id: agentName,
   workspace: hostId.optional(),
   progress: progress.optional(),
+  /** Set once a Coder job has saved its changes, also if the job then failed. */
+  changed_files: z.number().int().min(0).optional(),
 };
 const dispatcherOptionalExecutionFields = {
   ...dispatcherFields,
@@ -262,7 +272,7 @@ export const dispatcherJobStatus = z.discriminatedUnion("state", [
 export type DispatcherJobStatus = z.infer<typeof dispatcherJobStatus>;
 export const dispatcherSubmission = z.strictObject({
   job_id: jobId,
-  agent_id: delegatedAgent,
+  agent_id: agentName,
   state: z.enum([
     "queued",
     "dispatching",
@@ -276,6 +286,35 @@ export const dispatcherSubmission = z.strictObject({
 export const dispatcherCancellation = cancelArgs.extend({
   state: z.enum(["cancel_requested", "succeeded", "failed", "cancelled"]),
 });
+const changedFile = z.strictObject({
+  path: z.string(),
+  change: z.enum(["added", "modified", "deleted"]),
+  warnings: z.array(z.string()).optional(),
+});
+export type ChangedFile = z.infer<typeof changedFile>;
+export const changes = z.strictObject({
+  files: z.array(changedFile),
+  /** New files left out of the patch because the project's git settings ignore them. */
+  ignored: z.strictObject({ files: z.array(z.string()), total: z.number().int() }),
+});
+export type Changes = z.infer<typeof changes>;
+export const jobChanges = changes.extend({
+  job_id: jobId,
+  workspace: hostId,
+  applied_at: z.iso.datetime().optional(),
+  diff: z.string(),
+  /** Set if the diff continues on another page. */
+  next_offset: z.number().int().optional(),
+});
+export type JobChanges = z.infer<typeof jobChanges>;
+export const appliedChanges = z.strictObject({
+  job_id: jobId,
+  workspace: hostId,
+  applied_at: z.iso.datetime(),
+  files: z.array(changedFile),
+});
+export type AppliedChanges = z.infer<typeof appliedChanges>;
+
 export const workersStatus = z.strictObject({
   workers: z.array(
     z.strictObject({

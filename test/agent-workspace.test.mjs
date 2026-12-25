@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -50,6 +50,18 @@ test("a copy includes uncommitted edits, reports untracked files, and leaves the
   assert.equal(existsSync(copy.root), false);
   assert.equal(git("worktree", "list").split("\n").length, 1);
   assert.equal(readFileSync(join(repo, "app.txt"), "utf8"), "edited\n");
+});
+
+test("a file that was saved again without changes does not prevent a copy", async (t) => {
+  const { repo, data } = fixture(t);
+  const copies = await createCopies(data, [repo]);
+  utimesSync(join(repo, "app.txt"), new Date(0), new Date(0));
+  const { root } = await copies.create(randomUUID(), repo);
+  assert.equal(readFileSync(join(root, "app.txt"), "utf8"), "committed\n");
+  utimesSync(join(repo, "app.txt"), new Date(1e6), new Date(1e6));
+  writeFileSync(join(repo, ".gitignore"), "edited\n");
+  const copy = await copies.create(randomUUID(), repo);
+  assert.equal(readFileSync(join(copy.root, ".gitignore"), "utf8"), "edited\n");
 });
 
 test("removing a copy does not follow a link out of it", async (t) => {

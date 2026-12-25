@@ -36,13 +36,21 @@ for (const mode of ["legacy", "modern"]) {
       assert.equal(client.getServerVersion()?.name, "local-mcp-ollama");
       assert.equal(client.getDiscoverResult() !== undefined, mode === "modern");
       const { tools } = await client.listTools();
+      // At most 12: IDEs share a limit of 128 tools between all servers.
       assert.deepEqual(tools.map(({ name }) => name).sort(), [
+        "delegate_apply",
         "delegate_cancel",
+        "delegate_changes",
+        "delegate_coder",
         "delegate_explorer",
         "delegate_reviewer",
         "delegate_status",
         "delegate_workers",
       ]);
+      const hints = Object.fromEntries(tools.map(({ name, annotations }) => [name, annotations]));
+      assert.equal(hints.delegate_changes.readOnlyHint, true);
+      assert.equal(hints.delegate_apply.readOnlyHint, false);
+      assert.equal(hints.delegate_apply.destructiveHint, true);
     },
   );
 }

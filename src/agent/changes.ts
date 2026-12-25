@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { JobError } from "../contracts.js";
+import { JobError, type ChangedFile, type Changes } from "../contracts.js";
 import { git, gitWith, withoutFilters } from "./git.js";
 import { resolveInside } from "./paths.js";
 import type { Copy } from "./workspace.js";
@@ -28,17 +28,6 @@ const sensitive: [pattern: RegExp, warning: string][] = [
     "Changes how git treats files in this project.",
   ],
 ];
-
-export interface ChangedFile {
-  path: string;
-  change: "added" | "modified" | "deleted";
-  warnings?: string[];
-}
-export interface Changes {
-  files: ChangedFile[];
-  /** New files left out of the patch because the project's git settings ignore them. */
-  ignored: { files: string[]; total: number };
-}
 
 type Run = (...args: string[]) => Promise<string>;
 const fields = (output: string) => output.split("\0").filter(Boolean);

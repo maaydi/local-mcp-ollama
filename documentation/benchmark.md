@@ -38,6 +38,20 @@ All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.
 
 **Real repository, same day:** from IntelliJ, the project owner asked for a trace from a CI workflow to an exit code in one of their own repositories (17 tracked files). The answer was correct, and every file and line reference was checked against the code. It took 80 s and 5 turns.
 
+## Coder live run (T037, T038)
+
+**2026-12-25, same model, context, and thinking level.** From Copilot, the project owner asked for one small fix in the same synthetic project: round a total to two decimals. The project had an uncommitted edit in another file and an untracked file. The adapter, dispatcher, and worker ran on the workstation. This was one run.
+
+| Check | Result |
+|---|---|
+| Coding task | Correct one-line change in 46 s and 4 turns. The answer said that no tests were run. |
+| Review with `delegate_changes` | The diff shown by Copilot matched the saved patch |
+| Before applying | Project unchanged; no isolated copies left |
+| `delegate_apply` | Only the listed file changed. By checksum, the other four source files were identical, including the uncommitted edit and the untracked file. Nothing was staged or committed. |
+| Applying the same job again | Refused with `ALREADY_APPLIED` |
+
+**Limits of this result:** one single-line change in a project of five source files. Conflicts, rollback, and changes across several files are tested only with a fake model or without one. Whether the IDE asked for approval before applying was not recorded.
+
 ## Ollama behavior (T020)
 
 **2026-12-25, same host and version**, with synthetic prompts through the tunnel. Each check ran once.

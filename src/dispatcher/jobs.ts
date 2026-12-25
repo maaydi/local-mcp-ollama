@@ -232,6 +232,11 @@ export function createDispatcherJobs(
       if (entry && !("finished_at" in entry.status))
         entry.status = { ...entry.status, progress };
     },
+    recordChanges(id: string, changedFiles: number) {
+      const entry = jobs.get(id);
+      if (entry && !("finished_at" in entry.status))
+        entry.status = { ...entry.status, changed_files: changedFiles };
+    },
     completeRun(id: string, result: AgentResult) {
       const entry = jobs.get(id);
       if (entry?.status.state !== "running") return finishCancelled(entry);

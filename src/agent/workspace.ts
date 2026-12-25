@@ -78,6 +78,8 @@ export async function createCopies(
         { flag: "wx" },
       );
       try {
+        // Without this, stash fails if a file was saved again with the same content.
+        await git(repository, "update-index", "-q", "--refresh");
         // Records uncommitted changes to tracked files without touching them or the stash list.
         const snapshot = (await git(repository, "stash", "create")).trim();
         const base =

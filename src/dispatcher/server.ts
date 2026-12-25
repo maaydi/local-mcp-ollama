@@ -4,7 +4,13 @@ import { z } from "zod";
 import type { AgentRunner } from "../agent/runner.js";
 import { bearerTokenMatches } from "../auth.js";
 import type { DispatcherConfig } from "../config.js";
-import { dispatcherSubmit, JobError, jobId, statusArgs } from "../contracts.js";
+import {
+  changesArgs,
+  dispatcherSubmit,
+  JobError,
+  jobId,
+  statusArgs,
+} from "../contracts.js";
 import { bodyLimit } from "../limits.js";
 import { createDispatcherJobs } from "./jobs.js";
 import { createScheduler } from "./scheduler.js";
@@ -18,11 +24,25 @@ const statusQuery = z.strictObject({
     .pipe(statusArgs.shape.wait_ms.unwrap())
     .optional(),
 });
+const changesQuery = z.strictObject({
+  offset: z
+    .string()
+    .regex(/^\d{1,10}$/)
+    .transform(Number)
+    .pipe(changesArgs.shape.offset.unwrap())
+    .optional(),
+});
 const errorStatus = new Map([
   ["INVALID_INPUT", 400],
   ["UNKNOWN_WORKSPACE", 400],
   ["NOT_FOUND_OR_EXPIRED", 404],
   ["CONFLICT", 409],
+  ["CHANGES_NOT_READY", 409],
+  ["CHANGES_CONFLICT", 409],
+  ["ALREADY_APPLIED", 409],
+  ["NO_CHANGES", 409],
+  ["APPLY_FAILED", 500],
+  ["APPLY_INCOMPLETE", 500],
   ["QUEUE_FULL", 429],
   ["NO_ELIGIBLE_WORKER", 503],
   ["NO_HEALTHY_WORKER", 503],
@@ -169,6 +189,42 @@ export function createDispatcher(
           "Job is unknown or has expired.",
         );
       return { job_id: status.job_id, state: status.state };
+    },
+  );
+  /** Finds the saved changes of a job, which can outlive the job itself. */
+  function changesOf(param: string) {
+    const id = jobId.safeParse(param);
+    if (!id.success) throw new JobError("INVALID_INPUT", "Invalid job ID.");
+    const status = jobs.status(id.data);
+    if (status?.agent_id === "coder" && !("finished_at" in status)) {
+      throw new JobError(
+        "CHANGES_NOT_READY",
+        "The job has not finished. Wait for it with delegate_status.",
+        true,
+      );
+    }
+    if (!agents)
+      throw new JobError(
+        "UNKNOWN_WORKSPACE",
+        "The dispatcher has no workspaces configured.",
+      );
+    return { id: id.data, changes: agents.changes };
+  }
+  app.get<{ Params: { job_id: string } }>(
+    "/v1/jobs/:job_id/changes",
+    async (request) => {
+      const { id, changes } = changesOf(request.params.job_id);
+      const query = changesQuery.safeParse(request.query);
+      if (!query.success)
+        throw new JobError("INVALID_INPUT", "Invalid diff offset.");
+      return changes.read(id, query.data.offset);
+    },
+  );
+  app.post<{ Params: { job_id: string } }>(
+    "/v1/jobs/:job_id/apply",
+    async (request) => {
+      const { id, changes } = changesOf(request.params.job_id);
+      return changes.apply(id);
     },
   );
   app.get("/v1/workers", async () => scheduler.workers());

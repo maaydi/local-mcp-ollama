@@ -13,6 +13,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { z } from "zod";
 import { runLoop } from "../dist/agent/loop.js";
+import { createPatchStore } from "../dist/agent/patches.js";
 import { createAgentRunner } from "../dist/agent/runner.js";
 import { defineTool } from "../dist/agent/tools/tool.js";
 import { ToolError } from "../dist/agent/paths.js";
@@ -98,6 +99,10 @@ test("a run that reaches a limit asks once for an answer and reports which limit
   assert.equal((await stuck.result).stopped_by, "repeated_calls");
   assert.match(stuck.seen[2].at(-1).content, /already made this exact call/);
 
+  const cut = loop([{ ...turnOf({}), truncated: true }, turnOf({ content: "Done." })]);
+  await cut.result;
+  assert.match(cut.seen[1].at(-1).content, /cut off/);
+
   await assert.rejects(loop([reading], { turnLimit: 3 }).result, { code: "AGENT_TURN_LIMIT" });
   await assert.rejects(loop([same]).result, { code: "AGENT_STUCK" });
 });
@@ -132,7 +137,7 @@ test("a turn that exceeds the context is retried with shorter history, but not f
   await assert.rejects(loop([calls, exceeded]).result, { code: "CONTEXT_EXCEEDED" });
 });
 
-const binding = { host_id: "gpu-b", url: "https://gpu-b.example.invalid", token: "synthetic", agent_ids: ["reviewer", "explorer"], model_profile: "fast" };
+const binding = { host_id: "gpu-b", url: "https://gpu-b.example.invalid", token: "synthetic", agent_ids: ["reviewer", "explorer", "coder"], model_profile: "fast" };
 const explore = (key) => ({ agent_id: "explorer", request_key: key, task: "Where?", workspace: "project" });
 
 /** A scheduler whose agent takes turns until the test tells it to stop. */
@@ -268,7 +273,11 @@ async function listen(t, handler) {
   return server.address().port;
 }
 
-test("delegate_explorer answers from an isolated copy of a real repository", { timeout: 60_000 }, async (t) => {
+const tool = (name, args) => ({ role: "assistant", content: "", tool_calls: [{ function: { name, arguments: args } }] });
+const say = (content) => ({ role: "assistant", content });
+
+/** A repository with uncommitted work, and the whole chain from an MCP client to a scripted Ollama. */
+async function stack(t, script) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-run-")));
   t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5 }));
   const repo = join(directory, "repo");
@@ -293,9 +302,7 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
     if (req.url === "/api/ps") return res.end(JSON.stringify({ models: chats.length ? [{ name: "test-model:latest" }] : [] }));
     if (req.url === "/api/show") return res.end('{"capabilities":["completion","tools"]}');
     chats.push(JSON.parse(text));
-    const tool = (name, args) => ({ role: "assistant", content: "", tool_calls: [{ id: `c${chats.length}`, function: { name, arguments: args } }] });
-    const message = [tool("search", { query: "limit" }), tool("read_file", { path: "../repo/.env" })][chats.length - 1] ??
-      { role: "assistant", content: "`limit` is 2, see app.ts:2." };
+    const message = await script[chats.length - 1]();
     res.end(JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 200, eval_count: 20, message }));
   });
 
@@ -305,7 +312,7 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
     env: {
       ...process.env, REVIEWER_WORKER_HOST_ID: "gpu-b", REVIEWER_MODEL_PROFILE: "fast", REVIEWER_TOKEN: token,
       REVIEWER_OLLAMA_MODEL: "test-model", REVIEWER_OLLAMA_PORT: String(ollamaPort), REVIEWER_TRANSPORT: "http",
-      REVIEWER_BIND_HOST: "127.0.0.1", REVIEWER_PORT: "0", WORKER_AGENTS: "reviewer,explorer",
+      REVIEWER_BIND_HOST: "127.0.0.1", REVIEWER_PORT: "0", WORKER_AGENTS: "reviewer,explorer,coder",
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -322,17 +329,20 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
   const messages = t.mock.method(console, "error", () => {});
   const file = join(directory, "workspaces.json");
   writeFileSync(file, JSON.stringify({ workspaces: [
-    { id: "project", path: repo, agents: ["explorer"] },
+    { id: "project", path: repo, agents: ["explorer", "coder"] },
   ] }));
   const workspaces = await loadWorkspaces(file);
   const copies = await createCopies(join(directory, "data"), [repo]);
-  const explorer = readFileSync(new URL("../config/agents/explorer.md", import.meta.url), "utf8");
+  const instructions = (agent) => readFileSync(new URL(`../config/agents/${agent}.md`, import.meta.url), "utf8");
+  const explorer = instructions("explorer");
+  const coder = instructions("coder");
+  const patches = await createPatchStore(join(directory, "data"), workspaces);
   const dispatcherToken = "test-dispatcher-token-test-dispatcher-token";
   const { app, listen: start } = createDispatcher({
     DISPATCHER_PROFILE_ID: "lead", DISPATCHER_TOKEN: dispatcherToken, DISPATCHER_PORT: 0,
     REVIEWER_MODEL_PROFILE: "fast", REVIEWER_PARENT_HOST_ID: "gpu-a",
     DISPATCHER_WORKERS: [{ ...binding, url, token }],
-  }, undefined, createAgentRunner(workspaces, copies, { explorer }));
+  }, undefined, createAgentRunner(workspaces, copies, patches, { explorer, coder }));
   t.after(() => app.close());
   const client = new Client({ name: "agent-run-test", version: "1.0.0" });
   t.after(() => client.close());
@@ -341,6 +351,16 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
     env: { DISPATCHER_URL: await start(), DISPATCHER_PROFILE_ID: "lead", DISPATCHER_TOKEN: dispatcherToken },
   }));
   const ask = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
+  const written = () => JSON.stringify(messages.mock.calls.map(({ arguments: args }) => args)) + logs.join("\n");
+  return { directory, repo, git, before, chats, explorer, coder, ask, written };
+}
+
+test("delegate_explorer answers from an isolated copy of a real repository", { timeout: 60_000 }, async (t) => {
+  const { directory, git, before, chats, explorer, ask, written } = await stack(t, [
+    () => tool("search", { query: "limit" }),
+    () => tool("read_file", { path: "../repo/.env" }),
+    () => say("`limit` is 2, see app.ts:2."),
+  ]);
 
   const request = { request_key: "one", task: "What is limit?", workspace: "project" };
   const refused = await ask("delegate_explorer", { ...request, workspace: "elsewhere" });
@@ -368,7 +388,53 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
   assert.deepEqual(readdirSync(join(directory, "data", "copies")), []);
   assert.equal(git("status", "--porcelain"), before);
   assert.equal(git("worktree", "list").split("\n").length, 1);
-  const written = JSON.stringify(messages.mock.calls.map(({ arguments: args }) => args)) + logs.join("\n");
-  assert.match(written, new RegExp(job_id));
-  assert.doesNotMatch(written, new RegExp(`${marker}|What is limit|app\\.ts`));
+  assert.equal((await ask("delegate_changes", { job_id })).code, "NOT_FOUND_OR_EXPIRED");
+  assert.match(written(), new RegExp(job_id));
+  assert.doesNotMatch(written(), new RegExp(`${marker}|What is limit|app\\.ts`));
+});
+
+test("delegate_coder edits a copy, and only delegate_apply changes the project", { timeout: 60_000 }, async (t) => {
+  const gate = Promise.withResolvers();
+  const { directory, repo, git, before, chats, coder, ask, written } = await stack(t, [
+    () => tool("read_file", { path: "app.ts" }),
+    () => tool("edit_file", { path: "app.ts", old_text: "limit = 2", new_text: "limit = 3" }),
+    () => tool("write_file", { path: "src/extra.ts", content: "export {};\n" }),
+    async () => { await gate.promise; return say("Raised the limit to 3."); },
+  ]);
+  const original = readFileSync(join(repo, "app.ts"), "utf8");
+  const { job_id, agent_id } = await ask("delegate_coder", { request_key: "one", task: "Raise limit to 3.", workspace: "project" });
+  assert.equal(agent_id, "coder");
+  for (const name of ["delegate_changes", "delegate_apply"]) {
+    assert.equal((await ask(name, { job_id })).code, "CHANGES_NOT_READY");
+  }
+  gate.resolve();
+  const status = await ask("delegate_status", { job_id, wait_ms: 30_000 });
+  assert.equal(status.state, "succeeded", JSON.stringify(status));
+  assert.equal(status.changed_files, 2);
+  assert.equal(status.result.text, "Raised the limit to 3.");
+  assert.equal(chats[0].messages[0].content, coder);
+  assert.equal(chats[0].tools.length, 6);
+
+  const changes = await ask("delegate_changes", { job_id });
+  const files = [{ path: "app.ts", change: "modified" }, { path: "src/extra.ts", change: "added" }];
+  assert.deepEqual(changes.files, files);
+  assert.match(changes.diff, /\n-export const limit = 2;\n\+export const limit = 3;\n/);
+  assert.equal("next_offset" in changes || "applied_at" in changes, false);
+  assert.equal((await ask("delegate_changes", { job_id, offset: 99_999 })).code, "INVALID_INPUT");
+  assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), original);
+  assert.equal(git("status", "--porcelain"), before);
+
+  const head = git("rev-parse", "HEAD");
+  const applied = await ask("delegate_apply", { job_id });
+  assert.deepEqual(applied.files, files);
+  assert.equal(readFileSync(join(repo, "app.ts"), "utf8").replaceAll("\r\n", "\n"), original.replace("limit = 2", "limit = 3"));
+  assert.equal(git("status", "--porcelain"), `${before}\n?? src/`);
+  assert.equal(git("rev-parse", "HEAD"), head);
+  assert.equal((await ask("delegate_changes", { job_id })).applied_at, applied.applied_at);
+  assert.equal((await ask("delegate_apply", { job_id })).code, "ALREADY_APPLIED");
+
+  assert.deepEqual(readdirSync(join(directory, "data", "copies")), []);
+  assert.equal(git("worktree", "list").split("\n").length, 1);
+  assert.match(written(), /changes_applied/);
+  assert.doesNotMatch(written(), new RegExp(`${marker}|Raise|app\\.ts|extra`));
 });

@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` for advice on text you send, or `delegate_explorer` for a question about a [registered project](#workspaces-for-explorer). Use `delegate_status` to check the returned job ID, and `delegate_cancel` to request cancellation. Use `delegate_workers` for diagnostics.
+VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` for advice on text you send, `delegate_explorer` for a question about a [registered project](#workspaces-for-explorer-and-coder), or `delegate_coder` for a [small coding task](#coder) in one. Use `delegate_status` to check the returned job ID, and `delegate_cancel` to request cancellation. Use `delegate_workers` for diagnostics.
 
 ## Local development
 
@@ -108,6 +108,10 @@ Every limit has a default and can be overridden in the env file of the process t
 | `AGENT_QUEUE_TIMEOUT_MS` | 1800000 | Dispatcher; how long an agent job may wait for a slot |
 | `EXPLORER_RUN_TIMEOUT_MS` | 300000 | Dispatcher; one whole Explorer job, including loading the model |
 | `EXPLORER_TURN_LIMIT` | 20 | Dispatcher; model turns in one Explorer job |
+| `CODER_RUN_TIMEOUT_MS` | 1200000 | Dispatcher; one whole Coder job, including loading the model |
+| `CODER_TURN_LIMIT` | 50 | Dispatcher; model turns in one Coder job |
+| `CODER_CHANGES_DAYS` | 7 | Dispatcher; how long the changes of a job are kept on disk |
+| `CODER_DIFF_PAGE_BYTES` | 32768 | Dispatcher; largest part of a diff returned in one call |
 | `AGENT_TOOL_OUTPUT_BYTES` | 16384 | Dispatcher; largest tool result returned to an agent (v2) |
 | `AGENT_TURN_BYTES` | 524288 | Dispatcher and worker, with the same value; largest conversation sent in one agent turn (v2) |
 | `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker; used for every agent, because changing it reloads the model |
@@ -128,6 +132,7 @@ DELEGATION_RUN_TIMEOUT_MS=900000
 DISPATCHER_WORKER_TIMEOUT_MS=10000
 DISPATCHER_QUEUE_TIMEOUT_MS=1800000
 EXPLORER_RUN_TIMEOUT_MS=1200000
+CODER_RUN_TIMEOUT_MS=3600000
 
 # worker.env
 DELEGATION_INPUT_BYTES=24576
@@ -135,9 +140,11 @@ DELEGATION_RUN_TIMEOUT_MS=900000
 REVIEWER_CONTEXT_TOKENS=32768
 REVIEWER_OUTPUT_TOKENS=4096
 REVIEWER_OUTPUT_BYTES=16384
-WORKER_AGENTS=reviewer,explorer
+WORKER_AGENTS=reviewer,explorer,coder
 REVIEWER_THINK=low
 EXPLORER_THINK=low
+CODER_THINK=low
+AGENT_OUTPUT_TOKENS=8192
 
 # adapter.env
 DELEGATION_INPUT_BYTES=24576
@@ -145,18 +152,32 @@ DELEGATION_INPUT_BYTES=24576
 
 A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails. Set a [thinking level](#agents-and-thinking-level) as well. For Explorer and Coder, use at least 32768 context tokens.
 
-## Workspaces for Explorer
+## Workspaces for Explorer and Coder
 
-`delegate_explorer` answers a question about a project, with file and line references. It has [passed live checks](./benchmark.md#explorer-live-run-t034) with a real model, from Copilot in both VS Code and IntelliJ, on a synthetic project and a small real one. It has not been tried on a large project yet. The Coder agent is still [in development](./plan-v2.md).
+`delegate_explorer` answers a question about a project, with file and line references. It has [passed live checks](./benchmark.md#explorer-live-run-t034) with a real model, from Copilot in both VS Code and IntelliJ, on a synthetic project and a small real one. It has not been tried on a large project yet.
 
-To enable it, add `explorer` to `WORKER_AGENTS` on the worker and to `agent_ids` in `DISPATCHER_WORKERS`. Then copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
+To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker and to `agent_ids` in `DISPATCHER_WORKERS`. Then copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
 
 - Each `path` must be the root folder of a git repository with at least one commit. Register only training projects.
-- `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments.
+- `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments. It is not used yet: Coder [cannot run commands](./plan-v2.md).
 - An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files. The result lists untracked files, so you know what the agent could not see. Filters such as Git LFS are switched off in the copy, so the agent sees LFS pointers instead of the files.
 - What the agent reads is sent to the worker, and through its tunnel if you use one.
-- Explorer keeps the worker for its whole run, so reviews wait in the queue. With the default of 60 seconds they can expire; raise `DISPATCHER_QUEUE_TIMEOUT_MS`.
+- An agent keeps the worker for its whole run, so reviews wait in the queue. With the default of 60 seconds they can expire; raise `DISPATCHER_QUEUE_TIMEOUT_MS`.
 - `stopped_by` in a result means the run reached a limit and the answer may be incomplete. Limits are checked between steps, so a run can exceed its time limit by one model turn.
+
+### Coder
+
+`delegate_coder` carries out one small task in the copy. **It cannot run commands or tests, so treat every change as untested.** It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project.
+
+1. `delegate_coder` starts the job. `delegate_status` reports `changed_files` once it ends. A job that failed or was cancelled also keeps the work it had done.
+2. `delegate_changes` returns the changed files, warnings, and the diff. Look at every warning: it marks files that can run code, such as CI, IDE, and package-script files, and binary files that the diff cannot show. `ignored` lists new files that are left out because of `.gitignore`.
+3. `delegate_apply` writes the changes to your project. It never stages or commits. Save open files in your IDE first, then run your tests afterwards.
+
+- Applying is all or nothing. Your own edits elsewhere in the same file are kept. If an edit conflicts, or a new file already exists, you get `CHANGES_CONFLICT` and nothing changes.
+- The changes of a job can be applied once. To go back, undo them with git or your IDE's local history.
+- **Keep your IDE's approval on for `delegate_apply`.** The tool is marked as changing files, but the IDE decides whether to ask you. The dispatcher cannot tell whether a person agreed.
+- Changes stay in the data directory for 7 days, as plain text and also after a restart. They contain your code.
+- Files handled by a filter such as Git LFS cannot be changed, because filters are switched off: applying reports a conflict.
 
 ## Live release checklist (T017)
 

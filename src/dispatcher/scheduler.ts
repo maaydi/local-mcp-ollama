@@ -16,7 +16,7 @@ type Control = typeof workerControl;
 type Readiness = Awaited<ReturnType<Control["probe"]>>;
 type Jobs = Pick<ReturnType<typeof createDispatcherJobs>,
   "queued" | "status" | "beginDispatch" | "recordWorkerStatus" | "failDispatch" | "confirmUnstartedCancellation" |
-  "recordStart" | "recordProgress" | "completeRun">;
+  "recordStart" | "recordProgress" | "recordChanges" | "completeRun">;
 type Work = NonNullable<ReturnType<Jobs["beginDispatch"]>>;
 type AgentWork = Extract<Work, { workspace: string }>;
 type Review = Exclude<Work, AgentWork>;
@@ -169,6 +169,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
           if (closed || cancelled()) throw new JobError("CANCELLED", "The job was cancelled.");
         },
         progress: (value) => jobs.recordProgress(work.job_id, value),
+        saved: (changedFiles) => jobs.recordChanges(work.job_id, changedFiles),
         turn: (input) => runTurn(replica, instance, work, input),
       });
       if (!closed) jobs.completeRun(work.job_id, result);
