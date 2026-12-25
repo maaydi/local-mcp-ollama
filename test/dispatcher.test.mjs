@@ -142,11 +142,13 @@ test("status wait returns a completed result without leaking input or changing t
   const { job_id } = jobs.submit(review).status;
   const path = `/v1/jobs/${job_id}`;
   assert.equal(
-    (await app.inject({ url: `${path}?wait_ms=5001`, headers })).statusCode,
+    (await app.inject({ url: `${path}?wait_ms=30001`, headers })).statusCode,
     400,
   );
+  // The longest wait must be accepted, and must end as soon as the job does.
+  const started = performance.now();
   const pending = app
-    .inject({ url: `${path}?wait_ms=1000`, headers })
+    .inject({ url: `${path}?wait_ms=30000`, headers })
     .then((response) => response);
   await new Promise((resolve) => setTimeout(resolve, 50));
   const work = jobs.beginDispatch(job_id);
@@ -156,6 +158,7 @@ test("status wait returns a completed result without leaking input or changing t
   jobs.recordWorkerStatus(result);
   const response = await pending;
   assert.equal(response.statusCode, 200);
+  assert.ok(performance.now() - started < 10_000);
   const status = response.json();
   assert.equal(status.state, "succeeded");
   assert.equal(status.job_id, job_id);

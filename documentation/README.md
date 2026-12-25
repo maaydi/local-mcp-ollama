@@ -147,7 +147,7 @@ A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the
 
 ## Workspaces for Explorer
 
-`delegate_explorer` answers a question about a project, with file and line references. It has been tested only with a fake Ollama so far. The Coder agent is still [in development](./plan-v2.md).
+`delegate_explorer` answers a question about a project, with file and line references. It has [passed live checks](./benchmark.md#explorer-live-run-t034) with a real model, from Copilot in both VS Code and IntelliJ, on a synthetic project and a small real one. It has not been tried on a large project yet. The Coder agent is still [in development](./plan-v2.md).
 
 To enable it, add `explorer` to `WORKER_AGENTS` on the worker and to `agent_ids` in `DISPATCHER_WORKERS`. Then copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
 

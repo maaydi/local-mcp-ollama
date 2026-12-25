@@ -147,7 +147,7 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 - [x] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job. When the worker itself reports a failed turn, rely on its next probed state instead of v1's quarantine; keep the quarantine for `DISPATCH_UNKNOWN`. **Result:** limits are checked before each turn and tool call. A model turn that has already started runs to its end, so a run can exceed its time limit by one turn.
 - [x] T034 Expose `delegate_explorer`, add progress to `delegate_status`, and write `config/agents/explorer.md`.
 
-**Milestone A:** from both IDEs, Lead gets a correct, referenced answer about a real repository without pasting any code. **Not reached yet:** shown only with a fake Ollama, not on host B or from the IDEs.
+**Milestone A:** from both IDEs, Lead gets a correct, referenced answer about a real repository without pasting any code. **Reached (2026-12-25), with limits:** both IDEs gave correct answers about a synthetic project, and IntelliJ about a small real repository. The model ran on host B, but the worker ran on the workstation. See the [live run](./benchmark.md#explorer-live-run-t034).
 
 ### Phase 3 — Coder (edits)
 

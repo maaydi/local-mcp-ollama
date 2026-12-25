@@ -349,8 +349,8 @@ test("delegate_explorer answers from an isolated copy of a real repository", { t
 
   const { job_id, agent_id } = await ask("delegate_explorer", request);
   assert.equal(agent_id, "explorer");
-  let status;
-  for (let n = 0; n < 10 && !status?.finished_at; n++) status = await ask("delegate_status", { job_id, wait_ms: 5000 });
+  // One call is enough, because it waits for the whole run.
+  const status = await ask("delegate_status", { job_id, wait_ms: 30_000 });
   assert.equal(status.state, "succeeded", JSON.stringify(status));
   assert.deepEqual(status.result, {
     text: "`limit` is 2, see app.ts:2.", truncated: false, untracked: { files: ["draft.ts"], total: 1 },

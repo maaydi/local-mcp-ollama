@@ -13,7 +13,7 @@ import { workerControl } from "./worker-client.js";
 const statusQuery = z.strictObject({
   wait_ms: z
     .string()
-    .regex(/^\d{1,4}$/)
+    .regex(/^\d{1,5}$/)
     .transform(Number)
     .pipe(statusArgs.shape.wait_ms.unwrap())
     .optional(),

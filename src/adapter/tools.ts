@@ -79,7 +79,7 @@ export function registerTools(
     "delegate_status",
     {
       description:
-        "Get the state, progress, or result of an existing job. If it is not terminal, check this same job ID later rather than resubmitting. If the result has stopped_by, a limit ended the run early and the answer may be incomplete.",
+        "Get the state, progress, or result of an existing job. Set wait_ms to 30000 to wait for the job to finish; the call returns as soon as it does. If it is not terminal, check this same job ID again rather than resubmitting. If the result has stopped_by, a limit ended the run early and the answer may be incomplete.",
       inputSchema: statusArgs,
       outputSchema: dispatcherJobStatus,
     },

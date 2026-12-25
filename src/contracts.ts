@@ -58,7 +58,7 @@ export type AgentSubmission = Omit<
 >;
 export const cancelArgs = z.strictObject({ job_id: jobId });
 export const statusArgs = cancelArgs.extend({
-  wait_ms: z.number().int().min(0).max(5000).optional(),
+  wait_ms: z.number().int().min(0).max(30_000).optional(),
 });
 export const runRequest = z
   .strictObject({

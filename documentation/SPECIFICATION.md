@@ -23,7 +23,7 @@ Use standard MCP tool calls over `stdio`. Submission is asynchronous at the appl
 |---|---|---|
 | `delegate_reviewer` | `request_key` (opaque 1–64 character idempotency key); `task` (nonempty review request); optional `context` (approved `{label, text}` items) | `{job_id, agent_id, state}`. This tool is bound to `reviewer`. Repeating the same key and payload within the profile, agent, and retention period returns the original job ID and current state. Same key with different content returns `CONFLICT`. |
 | `delegate_explorer` (v2) | `request_key`, `task`, and optional `context` as above; `workspace` (ID from the operator's list) | `{job_id, agent_id, state}`. Its status also has `workspace` and `progress: {turns, last_tool?}`, and its result can have `stopped_by` and `untracked`. See the [v2 plan](./plan-v2.md). |
-| `delegate_status` | `job_id`; optional `wait_ms` (0–5000, default 0) | `{job_id, agent_id, state, host_id?, model_profile, model?, submitted_at, started_at?, finished_at?, result?, failure?}`. Include `result: {text, truncated}` only on `succeeded` and `failure: {code, message}` only on `failed`. A nonterminal response means the client may check later; it does not mean submission failed. |
+| `delegate_status` | `job_id`; optional `wait_ms` (0–30000, default 0) | `{job_id, agent_id, state, host_id?, model_profile, model?, submitted_at, started_at?, finished_at?, result?, failure?}`. Include `result: {text, truncated}` only on `succeeded` and `failure: {code, message}` only on `failed`. A nonterminal response means the client may check later; it does not mean submission failed. |
 | `delegate_cancel` | `job_id` | `{job_id, state}`. Idempotent: a terminal status is returned unchanged. `cancel_requested` is not confirmation inference stopped. |
 | `delegate_workers` | None | `{workers: [{host_id, state, agent_ids, active, slots, parent_excluded}]}`. State is `ready`, `busy`, `draining`, `offline`, or `excluded`. An inventory entry for the parent is shown as `excluded` and is never probed. `active` counts reserved slots, including an uncertain assignment. Return logical IDs and readiness, never addresses or credentials. This diagnostic tool is not needed in Lead's normal tool set. |
 
@@ -59,7 +59,7 @@ These are the defaults. Operators can override most of them; see [limits](./READ
 
 | Setting | Initial value |
 |---|---|
-| Admission and status | Aim for submit p95 under 1 s on the local workstation under non-saturated load; status can wait up to 5 s by request |
+| Admission and status | Aim for submit p95 under 1 s on the local workstation under non-saturated load; status can wait up to 30 s by request, and returns as soon as the job finishes |
 | Outbound worker control call and ambiguous acceptance | 2 s per control request; check the same worker for up to 10 s after uncertain acceptance |
 | Capacity and retention | 1 slot per physical worker, 10 queued jobs total, 100 retained terminal jobs or 30 minutes after completion, whichever evicts first |
 | Deadlines | Up to 60 s queued and 180 s for a worker inference attempt, including model load; generation also capped by model profile |

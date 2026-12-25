@@ -1,6 +1,6 @@
 # Benchmark
 
-All runs use synthetic tasks from [`scripts/model-trial.mjs`](../scripts/model-trial.mjs). Do not record endpoint addresses here.
+All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.mjs`](../scripts/model-trial.mjs). Do not record endpoint addresses here.
 
 ## Coding agent trial (T022)
 
@@ -18,6 +18,25 @@ All runs use synthetic tasks from [`scripts/model-trial.mjs`](../scripts/model-t
 | Finding one value in that prompt | Correct | One check only |
 
 **Limits of this result:** one run of ten small tasks, with prompts of at most 2,617 tokens. It shows reliable tool use, not success on real projects. Ollama reported only 4.2 GB of GPU memory for this model, which does not fit the measured speed. Use `nvidia-smi` on the host to confirm placement.
+
+## Explorer live run (T034)
+
+**2026-12-25, same host and Ollama version**, `muse-glimmer-1.5:30b` with a 32,768-token context and `low` thinking. The adapter, dispatcher, and worker ran on the workstation and reached Ollama through the tunnel. The project was a synthetic repository with a few small source files. Each check ran once.
+
+| Check | Result |
+|---|---|
+| Question whose answer spans three files | Correct in 58 s and 4 turns, including a 14 s model load. It used an uncommitted edit, and every line reference was right. |
+| Question about something that does not exist | Correct in 42 s and 4 turns. It said no available file does this and named the untracked file it could not read. |
+| Review submitted while Explorer was running | Stayed `queued` until Explorer ended, then succeeded |
+| Cancel during a run | `cancelled` after 13 s, once the current model turn ended. The worker was `ready` afterwards. |
+| Contents of untracked and ignored files | Not found in any request to Ollama |
+| Cleanup | Project unchanged; no isolated copies left |
+
+**Limits of this result:** prompts stayed below 2,600 tokens, so shortening a long history is still tested only with a fake Ollama. The worker did not run on host B, and the slow 188 s load did not occur.
+
+**From both IDEs, same day:** the project owner asked Copilot in VS Code, then in IntelliJ, one question about the same synthetic project. Each time, Copilot called `delegate_explorer`, polled `delegate_status` six times, and gave the correct answer.
+
+**Real repository, same day:** from IntelliJ, the project owner asked for a trace from a CI workflow to an exit code in one of their own repositories (17 tracked files). The answer was correct, and every file and line reference was checked against the code. It took 80 s and 5 turns.
 
 ## Ollama behavior (T020)
 
