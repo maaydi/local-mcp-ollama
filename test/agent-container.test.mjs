@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -90,6 +92,39 @@ test("a command sees its copy and nothing else", options, async (t) => {
   assert.doesNotMatch(host, /CONNECTED|TIMEOUT|REFUSED/);
   assert.equal(readFileSync(join(root, "made.txt"), "utf8"), "made");
   assert.equal(ownContainers(), "");
+});
+
+test("a command cannot reach a server on the host, although setup can", options, async (t) => {
+  const root = folder(t);
+  let connections = 0;
+  // Docker Desktop also passes on connections to the host's loopback address.
+  const server = createServer((socket) => { connections++; socket.destroy(); }).listen(0, process.platform === "linux" ? "0.0.0.0" : "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  writeFileSync(join(root, "connect.cjs"), `
+    const fs = require("fs"), net = require("net"), dns = require("dns/promises");
+    const connect = (host) => new Promise((done) => net.connect({ host, port: ${server.address().port}, timeout: 3000 })
+      .on("connect", () => done("CONNECTED")).on("timeout", () => done("TIMEOUT")).on("error", (e) => done(e.code)));
+    (async () => {
+      let hosts = process.argv.slice(2);
+      if (hosts.length === 0) {
+        const route = fs.readFileSync("/proc/net/route", "utf8").split("\\n").map((line) => line.split("\\t")).find(([, to]) => to === "00000000");
+        const named = await dns.lookup("host.docker.internal", { family: 4 }).catch(() => undefined);
+        hosts = [Buffer.from(route[2], "hex").reverse().join("."), ...(named ? [named.address] : [])];
+      }
+      console.log(JSON.stringify(await Promise.all(hosts.map(async (host) => [host, await connect(host)]))));
+    })();`);
+  // Shows that the server can be reached at these addresses, so that the next result means something.
+  const open = await run(root, ["node", "connect.cjs"], { network: true });
+  const reached = JSON.parse(open.output).filter(([, result]) => result === "CONNECTED").map(([host]) => host);
+  assert.ok(reached.length > 0, open.output);
+  const before = connections;
+  assert.ok(before > 0);
+
+  // By address, because without a network a name fails for another reason.
+  const closed = await run(root, ["node", "connect.cjs", ...reached]);
+  assert.deepEqual(JSON.parse(closed.output), reached.map((host) => [host, "ENETUNREACH"]));
+  assert.equal(connections, before);
 });
 
 test("how a command ended comes from Docker", options, async (t) => {

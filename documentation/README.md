@@ -14,7 +14,7 @@ npm test
 
 The [delegation release checks](../test/delegation.test.mjs) launch two stdio adapters, a dispatcher, and an HTTPS worker with fake Ollama and a temporary certificate. They cover shared queueing, lost acceptance, cancellation and drainage, limits, and payload-free diagnostics. They do not verify live IDE behavior or physical GPU placement.
 
-The [agent loop checks](../test/agent-loop.test.mjs) do the same for Explorer and Coder, with a scripted model. They cover run limits, the tool budget, cancellation, conflicts, and a dispatcher that is killed during a job. They need OpenSSL but not Docker. Tests that run real containers are skipped if Docker or the image `node:22-bookworm` is missing; set `TEST_CONTAINER_IMAGE` to use another image.
+The [agent loop checks](../test/agent-loop.test.mjs) do the same for Explorer and Coder, with a scripted model. They cover run limits, the tool budget, cancellation, conflicts, a dispatcher that is killed during a job, and a model that obeys hostile text in the project. They need OpenSSL but not Docker. Tests that run real containers are skipped if Docker or the image `node:22-bookworm` is missing; set `TEST_CONTAINER_IMAGE` to use another image.
 
 ## Host B: run Reviewer
 
