@@ -143,11 +143,11 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 - [x] T029 Create and remove isolated copies in `src/agent/workspace.ts`, under a dedicated data directory outside the repository. Report untracked files as not included. At startup, clean up only copies this program created.
 - [x] T030 Implement one path guard in `src/agent/paths.ts` and use it in every file tool. Resolve real paths on each access. Cover Windows cases: drive letters, UNC paths, alternate data streams, reserved names, and case differences.
 - [x] T031 Implement `list_files`, `read_file`, and `search` in `src/agent/tools/`, with line numbers, paging, binary detection, and output caps.
-- [ ] T032 Implement the loop in `src/agent/loop.ts`: validate each call, return tool errors to the model, stop on repeated identical calls, and enforce limits. When the reported token count nears the context limit, replace the oldest tool results with a short placeholder. Replace many at once and rarely: each change discards Ollama's prompt cache, and rereading 13,000 tokens took 44 s on B.
-- [ ] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job. When the worker itself reports a failed turn, rely on its next probed state instead of v1's quarantine; keep the quarantine for `DISPATCH_UNKNOWN`.
-- [ ] T034 Expose `delegate_explorer`, add progress to `delegate_status`, and write `config/agents/explorer.md`.
+- [x] T032 Implement the loop in `src/agent/loop.ts`: validate each call, return tool errors to the model, stop on repeated identical calls, and enforce limits. When the reported token count nears the context limit, replace the oldest tool results with a short placeholder. Replace many at once and rarely: each change discards Ollama's prompt cache, and rereading 13,000 tokens took 44 s on B. **Result:** results are removed above 75% of the context, down to 50%. A run that nears a limit gets one last turn to answer, and the result says which limit was reached.
+- [x] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job. When the worker itself reports a failed turn, rely on its next probed state instead of v1's quarantine; keep the quarantine for `DISPATCH_UNKNOWN`. **Result:** limits are checked before each turn and tool call. A model turn that has already started runs to its end, so a run can exceed its time limit by one turn.
+- [x] T034 Expose `delegate_explorer`, add progress to `delegate_status`, and write `config/agents/explorer.md`.
 
-**Milestone A:** from both IDEs, Lead gets a correct, referenced answer about a real repository without pasting any code.
+**Milestone A:** from both IDEs, Lead gets a correct, referenced answer about a real repository without pasting any code. **Not reached yet:** shown only with a fake Ollama, not on host B or from the IDEs.
 
 ### Phase 3 — Coder (edits)
 

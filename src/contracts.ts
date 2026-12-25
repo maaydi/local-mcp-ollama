@@ -44,10 +44,18 @@ export const submitArgs = z
     ...payload,
   })
   .refine(withinByteLimit, "Task and excerpts exceed the UTF-8 byte limit");
-export const dispatcherSubmit = submitArgs.safeExtend({
-  agent_id: z.literal(agentId),
+export const agentSubmitArgs = submitArgs.safeExtend({
+  workspace: hostId.describe("ID of a project the operator registered"),
 });
+export const dispatcherSubmit = z.discriminatedUnion("agent_id", [
+  submitArgs.safeExtend({ agent_id: z.literal(agentId) }),
+  agentSubmitArgs.safeExtend({ agent_id: z.literal("explorer") }),
+]);
 export type DispatcherSubmit = z.infer<typeof dispatcherSubmit>;
+export type AgentSubmission = Omit<
+  Extract<DispatcherSubmit, { workspace: string }>,
+  "request_key"
+>;
 export const cancelArgs = z.strictObject({ job_id: jobId });
 export const statusArgs = cancelArgs.extend({
   wait_ms: z.number().int().min(0).max(5000).optional(),
@@ -197,17 +205,53 @@ export const turnStatus = z.discriminatedUnion("state", [
 ]);
 export type TurnStatus = z.infer<typeof turnStatus>;
 
-const dispatcherOptionalExecutionFields = {
+const stopReason = z.enum(["turn_limit", "time_limit", "repeated_calls"]);
+export type StopReason = z.infer<typeof stopReason>;
+const reviewResult = succeeded.shape.result;
+const agentResult = reviewResult.extend({
+  /** Set when a limit ended the run early and the answer may be incomplete. */
+  stopped_by: stopReason.optional(),
+  /** Files the agent could not see, because git does not track them. */
+  untracked: z
+    .strictObject({ files: z.array(z.string()), total: z.number().int() })
+    .optional(),
+});
+export type AgentResult = z.infer<typeof agentResult>;
+const progress = z.strictObject({
+  turns: z.number().int().min(0),
+  last_tool: z.string().optional(),
+});
+export type AgentProgress = z.infer<typeof progress>;
+
+const delegatedAgent = agentName.extract([agentId, "explorer"]);
+// workspace and progress are only set for agents that use a workspace.
+const dispatcherFields = {
   ...dispatcherJobFields,
+  agent_id: delegatedAgent,
+  workspace: hostId.optional(),
+  progress: progress.optional(),
+};
+const dispatcherOptionalExecutionFields = {
+  ...dispatcherFields,
   ...z.object(executionFields).partial().shape,
 };
 export const dispatcherJobStatus = z.discriminatedUnion("state", [
   z.strictObject({
-    ...dispatcherJobFields,
+    ...dispatcherFields,
     state: z.enum(["queued", "dispatching"]),
   }),
-  running,
-  succeeded,
+  z.strictObject({
+    ...dispatcherFields,
+    ...executionFields,
+    state: z.literal("running"),
+  }),
+  z.strictObject({
+    ...dispatcherFields,
+    ...executionFields,
+    state: z.literal("succeeded"),
+    finished_at: z.iso.datetime(),
+    result: agentResult,
+  }),
   z.strictObject({ ...dispatcherOptionalExecutionFields, ...failureFields }),
   z.strictObject({
     ...dispatcherOptionalExecutionFields,
@@ -218,7 +262,7 @@ export const dispatcherJobStatus = z.discriminatedUnion("state", [
 export type DispatcherJobStatus = z.infer<typeof dispatcherJobStatus>;
 export const dispatcherSubmission = z.strictObject({
   job_id: jobId,
-  agent_id: z.literal(agentId),
+  agent_id: delegatedAgent,
   state: z.enum([
     "queued",
     "dispatching",

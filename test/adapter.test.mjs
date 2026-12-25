@@ -38,6 +38,7 @@ for (const mode of ["legacy", "modern"]) {
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map(({ name }) => name).sort(), [
         "delegate_cancel",
+        "delegate_explorer",
         "delegate_reviewer",
         "delegate_status",
         "delegate_workers",

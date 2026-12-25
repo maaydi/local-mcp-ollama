@@ -1,16 +1,25 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { TurnInput } from "../agent/loop.js";
+import type { AgentRunner } from "../agent/runner.js";
 import type { WorkerBinding } from "../config.js";
-import { JobError, type JobStatus, type WorkersStatus } from "../contracts.js";
+import { JobError, type JobStatus, type TurnStatus, type WorkersStatus } from "../contracts.js";
 import { controlTimeoutMs, runTimeoutMs } from "../limits.js";
 import type { createDispatcherJobs } from "./jobs.js";
 import { dispatchUnknown, WorkerRejected, workerControl } from "./worker-client.js";
 
 const probeIntervalMs = 5000;
 const failedProbeLimit = 3;
+const firstTurnPollMs = 100;
+const turnPollLimitMs = 2000;
 type Control = typeof workerControl;
 type Readiness = Awaited<ReturnType<Control["probe"]>>;
 type Jobs = Pick<ReturnType<typeof createDispatcherJobs>,
-  "queued" | "status" | "beginDispatch" | "recordWorkerStatus" | "failDispatch" | "confirmUnstartedCancellation">;
+  "queued" | "status" | "beginDispatch" | "recordWorkerStatus" | "failDispatch" | "confirmUnstartedCancellation" |
+  "recordStart" | "recordProgress" | "completeRun">;
 type Work = NonNullable<ReturnType<Jobs["beginDispatch"]>>;
+type AgentWork = Extract<Work, { workspace: string }>;
+type Review = Exclude<Work, AgentWork>;
 interface Assignment {
   id: string;
   instance: string;
@@ -26,7 +35,10 @@ interface Replica {
   lastUsed: number;
 }
 
-export function createScheduler(parent: string, inventory: WorkerBinding[], jobs: Jobs, control = workerControl) {
+type Target = { replica: Replica; instance: string };
+
+export function createScheduler(parent: string, inventory: WorkerBinding[], jobs: Jobs, control = workerControl,
+  agents?: Pick<AgentRunner, "run">) {
   const configured: Replica[] = inventory.map((binding) => ({
     binding, observed: undefined, active: undefined, quarantinedInstance: undefined, failures: 0, lastUsed: 0,
   }));
@@ -35,6 +47,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
   let timer: NodeJS.Timeout | undefined;
   let refreshing: Promise<void> | undefined;
   let closed = false;
+  const runs = new Set<Promise<void>>();
 
   const matches = ({ binding }: Replica, agent: string, profile: string) =>
     binding.agent_ids.includes(agent) && binding.model_profile === profile;
@@ -127,12 +140,82 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
       const target = select(queued);
       if (!target) continue;
       const work = jobs.beginDispatch(queued.job_id);
-      if (work) submissions.push(send(target, work));
+      if (!work) continue;
+      if ("workspace" in work) {
+        // Takes minutes, so the scheduling pass does not wait for it.
+        const run = runAgent(target, work).finally(() => runs.delete(run));
+        runs.add(run);
+      } else submissions.push(send(target, work));
     }
     await Promise.all(submissions);
   }
 
-  async function send(target: NonNullable<ReturnType<typeof select>>, work: Work) {
+  // Only a new probe may make a just-used slot selectable again.
+  function awaitProbe(replica: Replica) {
+    if (replica.observed?.state === "ready") replica.observed = { ...replica.observed, state: "busy" };
+  }
+
+  /** Keeps the worker reserved for every turn of one agent job. */
+  async function runAgent({ replica, instance }: Target, work: AgentWork) {
+    // Never marked accepted: refresh() must not look up the agent job on the worker.
+    const assignment: Assignment = { id: work.job_id, instance, deadline: Infinity, accepted: false };
+    replica.active = assignment;
+    replica.lastUsed = ++order;
+    const cancelled = () => jobs.status(work.job_id)?.state === "cancel_requested";
+    try {
+      if (!agents) throw new Error("No agent runner is configured");
+      const result = await agents.run(work, {
+        checkpoint() {
+          if (closed || cancelled()) throw new JobError("CANCELLED", "The job was cancelled.");
+        },
+        progress: (value) => jobs.recordProgress(work.job_id, value),
+        turn: (input) => runTurn(replica, instance, work, input),
+      });
+      if (!closed) jobs.completeRun(work.job_id, result);
+    } catch (error) {
+      if (closed) return;
+      if (error instanceof JobError && error.code === "DISPATCH_UNKNOWN") {
+        unknown(replica, assignment, error);
+      } else if (!jobs.confirmUnstartedCancellation(work.job_id)) {
+        if (!(error instanceof JobError)) reportSchedulerError();
+        jobs.failDispatch(work.job_id, error instanceof JobError ? error :
+          new JobError("AGENT_ERROR", "The agent run failed on the workstation. Check the dispatcher."));
+      }
+    } finally {
+      // A failed turn needs no quarantine: the worker reports itself when it is ready again.
+      replica.active = undefined;
+      awaitProbe(replica);
+    }
+  }
+
+  async function runTurn({ binding }: Replica, instance: string, work: AgentWork, input: TurnInput) {
+    const id = randomUUID();
+    let status: TurnStatus = await control.submitTurn(binding, {
+      ...input, job_id: id, agent_id: work.agent_id, model_profile: work.model_profile,
+      host_id: binding.host_id, instance_id: instance, run_timeout_ms: runTimeoutMs,
+    });
+    jobs.recordStart(work.job_id, status);
+    const deadline = performance.now() + runTimeoutMs + controlTimeoutMs;
+    let pause = firstTurnPollMs;
+    while (!("finished_at" in status)) {
+      if (closed || performance.now() >= deadline) throw dispatchUnknown();
+      await sleep(pause);
+      pause = Math.min(turnPollLimitMs, pause * 1.5);
+      try {
+        status = await control.turnStatus(binding, id, instance);
+      } catch (error) {
+        if (!(error instanceof JobError)) throw error;
+        if (error.code === "WORKER_INSTANCE_MISMATCH") {
+          throw new JobError("WORKER_RESTARTED", "The worker restarted during the job. Submit it again with a new request key.");
+        }
+      }
+    }
+    if (status.state === "succeeded") return status.result;
+    if (status.state === "failed") throw new JobError(status.failure.code, status.failure.message);
+    throw new JobError("WORKER_PROTOCOL_ERROR", "The worker cancelled a turn that was not cancelled here.");
+  }
+
+  async function send(target: Target, work: Review) {
     const rejected = new Set<Replica>();
     for (;;) {
       const { replica, instance } = target;
@@ -166,8 +249,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
         replica.active = undefined;
         rejected.add(replica);
       } finally {
-        // Only a new probe may make a just-used slot selectable again.
-        if (replica.observed?.state === "ready") replica.observed = { ...replica.observed, state: "busy" };
+        awaitProbe(replica);
       }
 
       if (jobs.confirmUnstartedCancellation(assignment.id)) return;
@@ -233,9 +315,11 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
     },
     schedule,
     tick,
-    close() {
+    /** Resolves once running agents have stopped and removed their copies. */
+    async close() {
       closed = true;
       clearInterval(timer);
+      await Promise.all(runs);
     },
   };
 }

@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` to submit, `delegate_status` to check the returned job ID, and `delegate_cancel` to request cancellation. Use `delegate_workers` for diagnostics.
+VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatcher on the workstation. Use `delegate_reviewer` for advice on text you send, or `delegate_explorer` for a question about a [registered project](#workspaces-for-explorer). Use `delegate_status` to check the returned job ID, and `delegate_cancel` to request cancellation. Use `delegate_workers` for diagnostics.
 
 ## Local development
 
@@ -105,6 +105,9 @@ Every limit has a default and can be overridden in the env file of the process t
 | `DISPATCHER_QUEUE_TIMEOUT_MS` | 60000 | Dispatcher |
 | `DISPATCHER_RETENTION_LIMIT` | 100 | Dispatcher |
 | `DISPATCHER_RETENTION_MS` | 1800000 | Dispatcher |
+| `AGENT_QUEUE_TIMEOUT_MS` | 1800000 | Dispatcher; how long an agent job may wait for a slot |
+| `EXPLORER_RUN_TIMEOUT_MS` | 300000 | Dispatcher; one whole Explorer job, including loading the model |
+| `EXPLORER_TURN_LIMIT` | 20 | Dispatcher; model turns in one Explorer job |
 | `AGENT_TOOL_OUTPUT_BYTES` | 16384 | Dispatcher; largest tool result returned to an agent (v2) |
 | `AGENT_TURN_BYTES` | 524288 | Dispatcher and worker, with the same value; largest conversation sent in one agent turn (v2) |
 | `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker; used for every agent, because changing it reloads the model |
@@ -124,6 +127,7 @@ DELEGATION_INPUT_BYTES=24576
 DELEGATION_RUN_TIMEOUT_MS=900000
 DISPATCHER_WORKER_TIMEOUT_MS=10000
 DISPATCHER_QUEUE_TIMEOUT_MS=1800000
+EXPLORER_RUN_TIMEOUT_MS=1200000
 
 # worker.env
 DELEGATION_INPUT_BYTES=24576
@@ -131,7 +135,9 @@ DELEGATION_RUN_TIMEOUT_MS=900000
 REVIEWER_CONTEXT_TOKENS=32768
 REVIEWER_OUTPUT_TOKENS=4096
 REVIEWER_OUTPUT_BYTES=16384
+WORKER_AGENTS=reviewer,explorer
 REVIEWER_THINK=low
+EXPLORER_THINK=low
 
 # adapter.env
 DELEGATION_INPUT_BYTES=24576
@@ -139,13 +145,18 @@ DELEGATION_INPUT_BYTES=24576
 
 A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails. Set a [thinking level](#agents-and-thinking-level) as well. For Explorer and Coder, use at least 32768 context tokens.
 
-## Workspaces for v2 agents (in development)
+## Workspaces for Explorer
 
-The agents themselves are not available yet; the dispatcher only validates this list at startup. Copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
+`delegate_explorer` answers a question about a project, with file and line references. It has been tested only with a fake Ollama so far. The Coder agent is still [in development](./plan-v2.md).
+
+To enable it, add `explorer` to `WORKER_AGENTS` on the worker and to `agent_ids` in `DISPATCHER_WORKERS`. Then copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
 
 - Each `path` must be the root folder of a git repository with at least one commit. Register only training projects.
 - `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments.
-- An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files.
+- An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files. The result lists untracked files, so you know what the agent could not see.
+- What the agent reads is sent to the worker, and through its tunnel if you use one.
+- Explorer keeps the worker for its whole run, so reviews wait in the queue. With the default of 60 seconds they can expire; raise `DISPATCHER_QUEUE_TIMEOUT_MS`.
+- `stopped_by` in a result means the run reached a limit and the answer may be incomplete. Limits are checked between steps, so a run can exceed its time limit by one model turn.
 
 ## Live release checklist (T017)
 

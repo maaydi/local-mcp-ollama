@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import type { AgentRunner } from "../agent/runner.js";
 import { bearerTokenMatches } from "../auth.js";
 import type { DispatcherConfig } from "../config.js";
 import { dispatcherSubmit, JobError, jobId, statusArgs } from "../contracts.js";
@@ -19,6 +20,7 @@ const statusQuery = z.strictObject({
 });
 const errorStatus = new Map([
   ["INVALID_INPUT", 400],
+  ["UNKNOWN_WORKSPACE", 400],
   ["NOT_FOUND_OR_EXPIRED", 404],
   ["CONFLICT", 409],
   ["QUEUE_FULL", 429],
@@ -29,6 +31,7 @@ const errorStatus = new Map([
 export function createDispatcher(
   config: DispatcherConfig,
   control = workerControl,
+  agents?: AgentRunner,
 ) {
   const jobs = createDispatcherJobs(config.REVIEWER_MODEL_PROFILE);
   const scheduler = createScheduler(
@@ -36,6 +39,7 @@ export function createDispatcher(
     config.DISPATCHER_WORKERS,
     jobs,
     control,
+    agents,
   );
   const app = Fastify({ bodyLimit });
   const authorized = bearerTokenMatches(config.DISPATCHER_TOKEN);
@@ -66,7 +70,7 @@ export function createDispatcher(
   });
   app.addHook("onReady", async () => scheduler.start());
   app.addHook("onClose", async () => {
-    scheduler.close();
+    await scheduler.close();
     jobs.close();
   });
   app.setErrorHandler((error: unknown, _request, reply) => {
@@ -113,12 +117,20 @@ export function createDispatcher(
     if (!parsed.success)
       throw new JobError(
         "INVALID_INPUT",
-        "Invalid review, agent binding, or input limits.",
+        "Invalid task, agent binding, or input limits.",
       );
     const submission = parsed.data;
-    const { status, replay } = jobs.submit(submission, () =>
-      scheduler.admit(submission.agent_id, config.REVIEWER_MODEL_PROFILE),
-    );
+    const { status, replay } = jobs.submit(submission, () => {
+      if ("workspace" in submission) {
+        if (!agents)
+          throw new JobError(
+            "UNKNOWN_WORKSPACE",
+            "The dispatcher has no workspaces configured.",
+          );
+        agents.admit(submission);
+      }
+      scheduler.admit(submission.agent_id, config.REVIEWER_MODEL_PROFILE);
+    });
     const { job_id, agent_id, state } = status;
     if (!replay) scheduler.schedule();
     return reply.code(replay ? 200 : 202).send({ job_id, agent_id, state });

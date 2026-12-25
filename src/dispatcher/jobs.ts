@@ -1,13 +1,15 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
-  agentId,
   JobError,
   payloadFingerprint,
+  type AgentProgress,
+  type AgentResult,
   type DispatcherJobStatus,
   type DispatcherSubmit,
   type JobStatus,
 } from "../contracts.js";
 import {
+  agentQueueTimeoutMs,
   queueLimit,
   queueTimeoutMs,
   retentionLimit,
@@ -15,11 +17,23 @@ import {
 } from "../limits.js";
 
 type TerminalStatus = Extract<DispatcherJobStatus, { finished_at: string }>;
-type Review = Pick<DispatcherSubmit, "task" | "context">;
+type WithoutKey<T> = T extends unknown ? Omit<T, "request_key"> : never;
+type Submission = WithoutKey<DispatcherSubmit>;
+type Execution = Pick<JobStatus, "host_id" | "model" | "started_at">;
 interface Entry {
   requestKey: string;
   fingerprint: string;
   status: DispatcherJobStatus;
+}
+
+function fingerprintOf(submission: Submission) {
+  const payload = payloadFingerprint(submission);
+  if (!("workspace" in submission)) return payload;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([submission.agent_id, submission.workspace, payload]),
+    )
+    .digest("hex");
 }
 
 export function createDispatcherJobs(
@@ -28,7 +42,7 @@ export function createDispatcherJobs(
 ) {
   const jobs = new Map<string, Entry>();
   const requests = new Map<string, Entry>();
-  const queue = new Map<Entry, { review: Review; deadline: number }>();
+  const queue = new Map<Entry, { submission: Submission; deadline: number }>();
   const terminal = new Map<Entry, number>();
   let timer: NodeJS.Timeout | undefined;
 
@@ -54,7 +68,8 @@ export function createDispatcherJobs(
     log(status);
   }
 
-  function finishCancelled(entry: Entry) {
+  function finishCancelled(entry: Entry | undefined) {
+    if (!entry) return;
     const { status } = entry;
     if (status.state !== "queued" && status.state !== "cancel_requested")
       return;
@@ -70,7 +85,8 @@ export function createDispatcherJobs(
     clearTimeout(timer);
     const time = now();
     for (const [entry, work] of queue) {
-      if (work.deadline > time) break;
+      // Agents have different deadlines, so the queue is not in deadline order.
+      if (work.deadline > time) continue;
       queue.delete(entry);
       finish(
         entry,
@@ -80,7 +96,7 @@ export function createDispatcherJobs(
           finished_at: new Date().toISOString(),
           failure: {
             code: "QUEUE_TIMEOUT",
-            message: "No Reviewer slot opened before the queue deadline.",
+            message: "No worker slot opened before the queue deadline.",
           },
         },
         time,
@@ -93,7 +109,7 @@ export function createDispatcherJobs(
       requests.delete(entry.requestKey);
     }
     const next = Math.min(
-      queue.values().next().value?.deadline ?? Infinity,
+      ...Array.from(queue.values(), ({ deadline }) => deadline),
       terminal.values().next().value ?? Infinity,
     );
     timer = Number.isFinite(next)
@@ -103,12 +119,11 @@ export function createDispatcherJobs(
 
   return {
     submit(
-      { request_key, task, context }: DispatcherSubmit,
+      { request_key, ...submission }: DispatcherSubmit,
       admit?: () => void,
     ) {
       maintain();
-      const review = { task, context };
-      const fingerprint = payloadFingerprint(review);
+      const fingerprint = fingerprintOf(submission);
       const existing = requests.get(request_key);
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
@@ -123,13 +138,14 @@ export function createDispatcherJobs(
       if (queue.size >= queueLimit) {
         throw new JobError(
           "QUEUE_FULL",
-          "Reviewer queue is full. Try again after a slot opens.",
+          "The queue is full. Try again after a slot opens.",
           true,
         );
       }
       const status = {
         job_id: randomUUID(),
-        agent_id: agentId,
+        agent_id: submission.agent_id,
+        ...("workspace" in submission && { workspace: submission.workspace }),
         state: "queued",
         model_profile: modelProfile,
         submitted_at: new Date().toISOString(),
@@ -137,7 +153,9 @@ export function createDispatcherJobs(
       const entry = { requestKey: request_key, fingerprint, status };
       jobs.set(status.job_id, entry);
       requests.set(request_key, entry);
-      queue.set(entry, { review, deadline: now() + queueTimeoutMs });
+      const wait =
+        "workspace" in submission ? agentQueueTimeoutMs : queueTimeoutMs;
+      queue.set(entry, { submission, deadline: now() + wait });
       maintain();
       log(status);
       return { status, replay: false };
@@ -190,10 +208,44 @@ export function createDispatcherJobs(
       log(status);
       return {
         job_id: id,
-        agent_id: status.agent_id,
         model_profile: status.model_profile,
-        ...work.review,
+        ...work.submission,
       };
+    },
+    /** Records where an agent runs, once its first model turn was accepted. */
+    recordStart(id: string, { host_id, model, started_at }: Execution) {
+      const entry = jobs.get(id);
+      const state = entry?.status.state;
+      if (!entry || (state !== "dispatching" && state !== "cancel_requested"))
+        return;
+      entry.status = {
+        ...entry.status,
+        state: state === "dispatching" ? "running" : state,
+        host_id,
+        model,
+        started_at,
+      };
+      if (state === "dispatching") log(entry.status);
+    },
+    recordProgress(id: string, progress: AgentProgress) {
+      const entry = jobs.get(id);
+      if (entry && !("finished_at" in entry.status))
+        entry.status = { ...entry.status, progress };
+    },
+    completeRun(id: string, result: AgentResult) {
+      const entry = jobs.get(id);
+      if (entry?.status.state !== "running") return finishCancelled(entry);
+      finish(
+        entry,
+        {
+          ...entry.status,
+          state: "succeeded",
+          finished_at: new Date().toISOString(),
+          result,
+        },
+        now(),
+      );
+      maintain();
     },
     recordWorkerStatus(report: JobStatus) {
       const entry = jobs.get(report.job_id);

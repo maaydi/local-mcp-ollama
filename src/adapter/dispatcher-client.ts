@@ -1,13 +1,12 @@
 import { z } from "zod";
 import type { AdapterConfig } from "../config.js";
 import {
-  agentId,
   dispatcherCancellation,
   dispatcherJobStatus,
   dispatcherSubmission,
   errorSchema,
   JobError,
-  submitArgs,
+  type DispatcherSubmit,
   workersStatus,
 } from "../contracts.js";
 import { requestTimeoutMs } from "../limits.js";
@@ -76,11 +75,8 @@ export function createDispatcherClient(config: AdapterConfig) {
   }
 
   return {
-    submit(args: z.infer<typeof submitArgs>, signal: AbortSignal) {
-      return request("/v1/jobs", dispatcherSubmission, {
-        body: { ...args, agent_id: agentId },
-        signal,
-      });
+    submit(body: DispatcherSubmit, signal: AbortSignal) {
+      return request("/v1/jobs", dispatcherSubmission, { body, signal });
     },
     async status(id: string, waitMs = 0, signal?: AbortSignal) {
       const job = await request(
