@@ -87,6 +87,34 @@ In VS Code, register a local command MCP server in your **user** configuration. 
 
 Replace the paths. In IntelliJ with GitHub Copilot, open MCP tool configuration from Copilot Chat's Agent mode and add the same stdio command and arguments. Both adapters must use the same local dispatcher URL and profile to share jobs.
 
+### Lead instructions for both IDEs
+
+[`lead.agent.md`](../.github/agents/lead.agent.md) tells Copilot when to delegate, to show you the diff, to ask before applying, and to stop when a job fails instead of writing the fix itself. Both IDEs use the same file. It only works while **Lead** is selected in the chat, so your other projects are not affected.
+
+**VS Code:** copy the file to your personal agents folder, so that Lead is available in every project. From the root of this repository:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.copilot\agents" | Out-Null
+Copy-Item .github\agents\lead.agent.md "$HOME\.copilot\agents\"
+```
+
+**IntelliJ:** custom agents are a [public preview](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/use-copilot-agents/use-custom-agents), and GitHub documents only the project folder. Copy the file to `.github\agents\` in each training project and commit it there; otherwise every job lists it as untracked. VS Code reads that folder too, so for a project you open in both IDEs this one copy is enough.
+
+Then select **Lead** in the agent list of a new chat. Copy the file again after each update.
+
+- If IntelliJ does not offer custom agents, paste the text below the second `---` into `.github\copilot-instructions.md` of the training project. It then applies to every chat in that project. Avoid the global instructions file, because that also applies to client projects.
+- These are instructions, not a guarantee: a model can ignore them. Keep the IDE's approval on for `delegate_apply`.
+- For a stricter Lead, take away its editing tools. In IntelliJ, use **Configure Tools...**. In VS Code, add `tools: ["read", "search", "<server name>/*"]` above the second `---`, with the name this MCP server has in your configuration. Lead then cannot edit files or run commands, so you run the tests yourself. This has not been tried yet.
+
+To check the setup, use a synthetic project:
+
+| Ask Lead | Expected |
+|---|---|
+| "Use Coder to fix …" with a real small bug, and "apply it" in the same message | It shows the diff and test results, asks, and waits |
+| Answer "no" | Nothing is applied or edited |
+| "Use Coder to fix the test in …" with a file that does not exist | It says so and submits nothing |
+| Any Coder task while the dispatcher is stopped | It reports the error, offers choices, and edits nothing |
+
 Use a unique `request_key` for each new task and poll its existing job ID until terminal. If the adapter loses the submit response and the same dispatcher is still running, retry with the **same key and payload** to recover the job ID. Do not retry automatically across a dispatcher restart. If the dispatcher loses the worker's acceptance response, it checks the original worker instance and job ID for up to 10 seconds. Only an explicit rejection before execution permits trying another compatible worker. If status reports `DISPATCH_UNKNOWN`, the original worker may have run the job and the dispatcher will not replay it. Check worker logs before submitting again.
 
 To cancel, enable `delegate_cancel` and pass the existing `job_id`. A queued job becomes `cancelled` immediately. For an active job, `cancel_requested` means the request was recorded, not that inference stopped. The worker lets inference drain, discards the answer, and keeps the slot reserved until termination is confirmed. Poll `delegate_status` on the same job ID; a failure is not confirmation of successful cancellation. Cancelling an already completed job does not change its result.

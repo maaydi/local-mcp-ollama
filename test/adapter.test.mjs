@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
@@ -7,6 +8,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const adapter = fileURLToPath(
   new URL("../dist/adapter/index.js", import.meta.url),
+);
+const lead = readFileSync(
+  new URL("../.github/agents/lead.agent.md", import.meta.url),
+  "utf8",
 );
 const env = {
   DISPATCHER_URL: "http://127.0.0.1:8765",
@@ -47,6 +52,11 @@ for (const mode of ["legacy", "modern"]) {
         "delegate_status",
         "delegate_workers",
       ]);
+      // The Lead instructions must not name a tool that no longer exists.
+      const named = new Set(lead.match(/\bdelegate_[a-z]+/g));
+      assert.ok(named.has("delegate_apply"));
+      for (const name of named)
+        assert.ok(tools.some((tool) => tool.name === name), name);
       const hints = Object.fromEntries(tools.map(({ name, annotations }) => [name, annotations]));
       assert.equal(hints.delegate_changes.readOnlyHint, true);
       assert.equal(hints.delegate_apply.readOnlyHint, false);

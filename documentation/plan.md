@@ -101,13 +101,13 @@ There is no standalone constitution for this greenfield project. The architectur
 | T017, IDE invocation | Reported working by the operator in both VS Code and IntelliJ. Job IDs and versions are not recorded yet. |
 | T017, remaining checks | **Unverified:** overlapping jobs queueing on B, job correlation and context isolation, raw Ollama isolation, and offline and recovery behavior. |
 | T018, benchmark | **Not run.** The v2 model trial (T022) needs the same measurements, so run both together. |
-| Lead agent definition | **Missing:** `.github/agents/lead.agent.md` is not in the repository. v2 task T047 adds it. |
+| Lead agent definition | Was missing. Added in v2 task T047 as `.github/agents/lead.agent.md`; see [Lead instructions](./README.md#lead-instructions-for-both-ides). |
 
 ## Project Structure
 
 ```text
 package.json, package-lock.json, tsconfig.json
-.github/agents/lead.agent.md       # VS Code Lead definition (missing, see v1 close-out)
+.github/agents/lead.agent.md       # Lead definition for VS Code and IntelliJ
 config/*.env.example              # non-secret operator placeholders
 config/agents/reviewer.md         # worker role instructions
 src/contracts.ts, src/config.ts, src/limits.ts
