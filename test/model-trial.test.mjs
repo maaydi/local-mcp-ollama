@@ -12,7 +12,10 @@ async function trial(t, turns, ...args) {
   const requests = [];
   const server = createServer(async (request, response) => {
     if (request.url === "/api/ps") {
-      return response.end(JSON.stringify({ models: [{ name: "fake:1b", size: 2e9, size_vram: 1e9 }] }));
+      return response.end(JSON.stringify({ models: [{ name: "fake:1b", size: 1e9, size_vram: 1e9 }] }));
+    }
+    if (request.url === "/api/tags") {
+      return response.end(JSON.stringify({ models: [{ name: "fake:1b", size: 4e9 }] }));
     }
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -39,7 +42,7 @@ test("the trial runs tools, returns results in order, and scores a real fix", as
     { content: "Fixed." },
   ], "--task", "fix-failing-test", "--think", "low");
   assert.match(stdout, /PASS {2}fix-failing-test {2}4 turns/);
-  assert.match(stdout, /\| fake:1b \| 32768 \| low \| 1 \| 1 \| 80 \| 10 \|.*\| 2 \| 50 \|/);
+  assert.match(stdout, /\| fake:1b \| 32768 \| low \| 1 \| 1 \| 80 \| 10 \|.*\| 4 \| 1 \|/);
   assert.equal(requests[0].think, "low");
   const tools = requests[3].messages.filter(({ role }) => role === "tool");
   assert.deepEqual(tools.map(({ tool_name }) => tool_name), ["run_tests", "no_such_tool", "edit_file", "edit_file", "run_tests"]);

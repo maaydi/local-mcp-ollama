@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { hostId } from "./contracts.js";
 
@@ -59,6 +60,8 @@ const dispatcherConfig = z.object({
   DISPATCHER_PROFILE_ID: hostId,
   DISPATCHER_TOKEN: token,
   DISPATCHER_PORT: listenerPort.optional(),
+  DISPATCHER_WORKSPACES_FILE: z.string().min(1).optional(),
+  DISPATCHER_DATA_DIR: z.string().refine(isAbsolute).optional(),
   REVIEWER_MODEL_PROFILE: hostId,
   REVIEWER_PARENT_HOST_ID: hostId,
   DISPATCHER_WORKERS: z

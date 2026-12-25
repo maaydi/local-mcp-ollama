@@ -90,6 +90,7 @@ Every limit has a default and can be overridden in the env file of the process t
 | `DISPATCHER_QUEUE_TIMEOUT_MS` | 60000 | Dispatcher |
 | `DISPATCHER_RETENTION_LIMIT` | 100 | Dispatcher |
 | `DISPATCHER_RETENTION_MS` | 1800000 | Dispatcher |
+| `AGENT_TOOL_OUTPUT_BYTES` | 16384 | Dispatcher; largest tool result returned to an agent (v2) |
 | `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker |
 | `REVIEWER_OUTPUT_TOKENS` | 768 | Worker |
 | `REVIEWER_OUTPUT_BYTES` | 8192 | Worker |
@@ -119,6 +120,14 @@ DELEGATION_INPUT_BYTES=24576
 ```
 
 A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails.
+
+## Workspaces for v2 agents (in development)
+
+The agents themselves are not available yet; the dispatcher only validates this list at startup. Copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
+
+- Each `path` must be the root folder of a git repository with at least one commit. Register only training projects.
+- `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments.
+- An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files.
 
 ## Live release checklist (T017)
 

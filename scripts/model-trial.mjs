@@ -5,6 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -178,7 +179,8 @@ function invalidCall(call) {
 function request(path, body) {
   return new Promise((resolve, reject) => {
     const signal = AbortSignal.timeout(Number(opt["turn-timeout-s"]) * 1000);
-    const req = http.request(new URL(path, opt.url), { method: body ? "POST" : "GET", signal }, async (res) => {
+    const url = new URL(path, opt.url);
+    const req = (url.protocol === "https:" ? https : http).request(url, { method: body ? "POST" : "GET", signal }, async (res) => {
       try {
         res.setEncoding("utf8");
         let data = "";
@@ -255,8 +257,14 @@ for (const task of selected) {
   console.log(`${r.solved ? "PASS" : "FAIL"}  ${r.task}  ${r.turns} turns, ${r.total_s.toFixed(0)} s${r.error ? `  (${r.error})` : ""}`);
 }
 const sum = (key) => results.reduce((total, r) => total + r[key], 0);
-const [ps] = await request("/api/ps").catch(() => [{}]);
-const loaded = ps?.models?.find((m) => m.name === opt.model || m.name === `${opt.model}:latest`);
+const find = async (path) => {
+  const [body] = await request(path).catch(() => [{}]);
+  return body?.models?.find((m) => m.name === opt.model || m.name === `${opt.model}:latest`);
+};
+const [loaded, installed] = [await find("/api/ps"), await find("/api/tags")];
+// Not a placement check: some runners report far less memory than they use.
+// Confirm GPU use with nvidia-smi on the host.
+const gb = (bytes) => (bytes === undefined ? null : Math.round(bytes / 1e8) / 10);
 const summary = {
   model: opt.model, ctx: Number(opt.ctx), think: opt.think ?? "default",
   solved: results.filter((r) => r.solved).length, tasks: results.length,
@@ -264,8 +272,8 @@ const summary = {
   tokens_per_s: sum("generate_s") ? Math.round((10 * sum("output_tokens")) / sum("generate_s")) / 10 : 0,
   mean_task_s: Math.round(sum("total_s") / results.length),
   load_s: Math.round(sum("load_s")),
-  loaded_gb: loaded ? Math.round(loaded.size / 1e8) / 10 : null,
-  in_gpu_pct: loaded ? Math.round((100 * loaded.size_vram) / loaded.size) : null,
+  model_gb: gb(installed?.size),
+  reported_gpu_gb: gb(loaded?.size_vram),
 };
 console.log(`\n| ${Object.keys(summary).join(" | ")} |\n|${"---|".repeat(Object.keys(summary).length)}\n| ${Object.values(summary).join(" | ")} |`);
 if (opt.out) writeFileSync(opt.out, JSON.stringify({ summary, results }, null, 2));

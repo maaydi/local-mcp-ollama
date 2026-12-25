@@ -109,13 +109,13 @@ This is the biggest risk, so it comes first. Everything after it depends on a mo
 
 - [ ] T019 Complete the remaining [T017 checks](./README.md#live-release-checklist-t017) on the live hosts. v2 relies on the same queueing, isolation, and recovery.
 - [ ] T020 On B, record the GPU model, VRAM, and Ollama version. Confirm what this Ollama version does when a prompt exceeds `num_ctx`, when a client disconnects during generation, and when a model is unloaded with `keep_alive: 0`. The Ollama documentation does not state the first two.
-- [x] T021 Write `scripts/model-trial.mjs`: a minimal loop against Ollama with ten small synthetic tasks (find a definition, fix a failing test, rename a function). Score valid tool calls, tasks solved, and time per task. Checked against a fake Ollama; no real model has been tried yet.
+- [x] T021 Write `scripts/model-trial.mjs`: a minimal loop against Ollama with ten small synthetic tasks (find a definition, fix a failing test, rename a function). Score valid tool calls, tasks solved, and time per task. It also has an automated test against a fake Ollama.
 - [ ] T022 Run it on B for each candidate at 32k and 64k context, and at a low and a higher thinking level. Record tokens per second and VRAM in `documentation/benchmark.md`. Do the outstanding v1 benchmark (T018) in the same session.
 
 | Candidate (Ollama library, 2026-12-25) | Listed size | Left for context on B |
 |---|---|---|
-| `qwen3.8:27b` (first choice) | 18–19 GB | About 11 GB, split across two cards |
-| `muse-glimmer-1.5:30b` | 19 GB | About 11 GB, split across two cards |
+| `qwen3.8:27b` (not tried yet) | 18–19 GB | About 11 GB, split across two cards |
+| `muse-glimmer-1.5:30b` (passed the gate) | 19 GB | About 11 GB, split across two cards |
 | `mimo-v2.6:9b` (fallback) | 6.6–8.7 GB | More than 20 GB, or a single card |
 
 ```powershell
@@ -124,6 +124,8 @@ node scripts/model-trial.mjs --model qwen3.8:27b --ctx 32768 --think low --out t
 ```
 
 Ollama recommends at least 64,000 tokens of context for coding tools, and that needs memory on top of the listed sizes.
+
+**Gate result (2026-12-25): passed** by `muse-glimmer-1.5:30b` at 32k context with low thinking: 10 of 10 tasks and 100% valid calls. See the [benchmark](./benchmark.md). GPU placement still needs an `nvidia-smi` check, and the other runs in T022 are open.
 
 **Gate:** continue if one model solves at least 7 of 10 tasks with at least 95% valid tool calls, without CPU offload. These thresholds are a starting proposal. If none passes, build only Explorer or change the hardware or model before going further.
 
@@ -137,11 +139,11 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 ### Phase 2 — Explorer (read-only)
 
-- [ ] T028 Add a workspace file, `config/local/workspaces.json`, with ID, repository path, allowed agents, and named commands. Validate it at startup and ship an example.
-- [ ] T029 Create and remove isolated copies in `src/agent/workspace.ts`, under a dedicated data directory outside the repository. Report untracked files as not included. At startup, clean up only copies this program created.
-- [ ] T030 Implement one path guard in `src/agent/paths.ts` and use it in every file tool. Resolve real paths on each access. Cover Windows cases: drive letters, UNC paths, alternate data streams, reserved names, and case differences.
-- [ ] T031 Implement `list_files`, `read_file`, and `search` in `src/agent/tools/`, with line numbers, paging, binary detection, and output caps.
-- [ ] T032 Implement the loop in `src/agent/loop.ts`: validate each call, return tool errors to the model, stop on repeated identical calls, and enforce limits. When the reported token count nears the context limit, replace the oldest tool results with a short placeholder.
+- [x] T028 Add a workspace file, `config/local/workspaces.json`, with ID, repository path, allowed agents, and named commands. Validate it at startup and ship an example.
+- [x] T029 Create and remove isolated copies in `src/agent/workspace.ts`, under a dedicated data directory outside the repository. Report untracked files as not included. At startup, clean up only copies this program created.
+- [x] T030 Implement one path guard in `src/agent/paths.ts` and use it in every file tool. Resolve real paths on each access. Cover Windows cases: drive letters, UNC paths, alternate data streams, reserved names, and case differences.
+- [x] T031 Implement `list_files`, `read_file`, and `search` in `src/agent/tools/`, with line numbers, paging, binary detection, and output caps.
+- [ ] T032 Implement the loop in `src/agent/loop.ts`: validate each call, return tool errors to the model, stop on repeated identical calls, and enforce limits. When the reported token count nears the context limit, replace the oldest tool results with a short placeholder. Replace many at once and rarely: each change discards Ollama's prompt cache, and rereading 13,000 tokens took 44 s on B.
 - [ ] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job.
 - [ ] T034 Expose `delegate_explorer`, add progress to `delegate_status`, and write `config/agents/explorer.md`.
 

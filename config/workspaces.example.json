@@ -1,0 +1,13 @@
+{
+  "workspaces": [
+    {
+      "id": "my-training-project",
+      "path": "C:\\path\\to\\my-training-project",
+      "agents": ["explorer", "coder"],
+      "commands": {
+        "test": ["npm", "test"],
+        "type-check": ["npm", "run", "type-check"]
+      }
+    }
+  ]
+}
