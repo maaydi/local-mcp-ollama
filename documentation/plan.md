@@ -2,6 +2,8 @@
 
 **Date:** 2026-12-15 | **Inputs:** [Architecture](./ARCHITECTURE.md) and [MVP specification](./SPECIFICATION.md)
 
+**Status (2026-12-25):** All implementation tasks (T001–T016) are done and v1 is feature-complete. Two live checks on the GPU hosts remain open, T017 and T018; see [v1 close-out](#v1-close-out). New capabilities are planned in the [v2 plan](./plan-v2.md).
+
 ## Summary
 
 Keep **Lead** selected in VS Code. Its `delegate_reviewer` MCP tool submits a review to **Reviewer on host B**, then Lead retrieves the result without switching chats. First prove that path with one fixed worker and no dispatcher. Then slot in a shared dispatcher without changing the MCP tool contract. The first milestone validates placement; it is **not** the complete MVP.
@@ -90,14 +92,25 @@ There is no standalone constitution for this greenfield project. The architectur
 
 **Milestone 2:** Release the MVP only after all six requirements are demonstrated. A third physical host and a measured speedup are not prerequisites; report the actual results rather than assuming improvement.
 
+### v1 close-out
+
+| Item | State on 2026-12-25 |
+|---|---|
+| Automated suite | Pass: 33 tests in six files. The dispatcher tests had stopped running because importing the dispatcher started it; `createDispatcher` now lives in `src/dispatcher/server.ts` and `index.ts` only starts it. |
+| Limits | Input and output sizes, run, queue, request and worker-call timeouts, retention, and the model context are now operator settings in `src/limits.ts`. Defaults are unchanged. See [limits](./README.md#limits). |
+| T017, IDE invocation | Reported working by the operator in both VS Code and IntelliJ. Job IDs and versions are not recorded yet. |
+| T017, remaining checks | **Unverified:** overlapping jobs queueing on B, job correlation and context isolation, raw Ollama isolation, and offline and recovery behavior. |
+| T018, benchmark | **Not run.** The v2 model trial (T022) needs the same measurements, so run both together. |
+| Lead agent definition | **Missing:** `.github/agents/lead.agent.md` is not in the repository. v2 task T047 adds it. |
+
 ## Project Structure
 
 ```text
 package.json, package-lock.json, tsconfig.json
-.github/agents/lead.agent.md       # VS Code Lead definition
+.github/agents/lead.agent.md       # VS Code Lead definition (missing, see v1 close-out)
 config/*.env.example              # non-secret operator placeholders
 config/agents/reviewer.md         # worker role instructions
-src/contracts.ts, src/config.ts
+src/contracts.ts, src/config.ts, src/limits.ts
 src/adapter/                     # stdio MCP server
 src/dispatcher/                  # workstation queue and routing
 src/worker/                      # authenticated runner and Ollama client

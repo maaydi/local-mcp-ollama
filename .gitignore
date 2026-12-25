@@ -5,3 +5,4 @@
 /.npmrc
 /config/local/
 documentation/checkpoints/
+.idea/

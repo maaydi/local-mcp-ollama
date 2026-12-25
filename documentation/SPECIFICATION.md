@@ -54,6 +54,8 @@ Dispatcher requests carry `Authorization: Bearer <dispatcher-token>` and `X-Dele
 
 ### Initial limits
 
+These are the defaults. Operators can override most of them; see [limits](./README.md#limits).
+
 | Setting | Initial value |
 |---|---|
 | Admission and status | Aim for submit p95 under 1 s on the local workstation under non-saturated load; status can wait up to 5 s by request |

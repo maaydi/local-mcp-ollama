@@ -1,7 +1,8 @@
 import type { WorkerBinding } from "../config.js";
-import { JobError, runTimeoutMs, type JobStatus, type WorkersStatus } from "../contracts.js";
+import { JobError, type JobStatus, type WorkersStatus } from "../contracts.js";
+import { controlTimeoutMs, runTimeoutMs } from "../limits.js";
 import type { createDispatcherJobs } from "./jobs.js";
-import { controlTimeoutMs, dispatchUnknown, WorkerRejected, workerControl } from "./worker-client.js";
+import { dispatchUnknown, WorkerRejected, workerControl } from "./worker-client.js";
 
 const probeIntervalMs = 5000;
 const failedProbeLimit = 3;

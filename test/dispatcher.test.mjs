@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { createDispatcher } from "../dist/dispatcher/index.js";
+import { createDispatcher } from "../dist/dispatcher/server.js";
 import { createDispatcherJobs } from "../dist/dispatcher/jobs.js";
 
 const config = {

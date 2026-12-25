@@ -10,8 +10,7 @@ import {
   submitArgs,
   workersStatus,
 } from "../contracts.js";
-// TODO move this to config file .env
-const requestTimeoutMs = 2000;
+import { requestTimeoutMs } from "../limits.js";
 
 export function createDispatcherClient(config: AdapterConfig) {
   async function request<S extends z.ZodType>(

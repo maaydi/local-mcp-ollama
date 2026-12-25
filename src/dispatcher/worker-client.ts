@@ -2,9 +2,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { WorkerBinding } from "../config.js";
 import { errorSchema, JobError, jobStatus, payloadFingerprint, readiness, type JobStatus, type RunRequest } from "../contracts.js";
+import { controlTimeoutMs } from "../limits.js";
 
-export const controlTimeoutMs = 2000;
-const reconcileTimeoutMs = 10_000;
+const reconcileTimeoutMs = 5 * controlTimeoutMs;
 const reconcileIntervalMs = 250;
 
 export class WorkerRejected extends JobError {}

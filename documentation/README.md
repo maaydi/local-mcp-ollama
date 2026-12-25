@@ -76,6 +76,50 @@ Use a unique `request_key` for each new task and poll its existing job ID until 
 
 To cancel, enable `delegate_cancel` and pass the existing `job_id`. A queued job becomes `cancelled` immediately. For an active job, `cancel_requested` means the request was recorded, not that inference stopped. The worker lets inference drain, discards the answer, and keeps the slot reserved until termination is confirmed. Poll `delegate_status` on the same job ID; a failure is not confirmation of successful cancellation. Cancelling an already completed job does not change its result.
 
+## Limits
+
+Every limit has a default and can be overridden in the env file of the process that uses it. An invalid value stops startup and names the variable.
+
+| Variable | Default | Set it on |
+|---|---|---|
+| `DELEGATION_INPUT_BYTES` | 16384 | Adapter, dispatcher, and worker, with the same value |
+| `DELEGATION_RUN_TIMEOUT_MS` | 180000 | Dispatcher and worker, with the same value |
+| `DISPATCHER_REQUEST_TIMEOUT_MS` | 2000 | Adapter |
+| `DISPATCHER_WORKER_TIMEOUT_MS` | 2000 | Dispatcher; per call to the worker. An uncertain submission is checked for five times this long. |
+| `DISPATCHER_QUEUE_LIMIT` | 10 | Dispatcher |
+| `DISPATCHER_QUEUE_TIMEOUT_MS` | 60000 | Dispatcher |
+| `DISPATCHER_RETENTION_LIMIT` | 100 | Dispatcher |
+| `DISPATCHER_RETENTION_MS` | 1800000 | Dispatcher |
+| `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker |
+| `REVIEWER_OUTPUT_TOKENS` | 768 | Worker |
+| `REVIEWER_OUTPUT_BYTES` | 8192 | Worker |
+
+If the run timeouts differ, the worker rejects every job with `INVALID_INPUT`. To accept larger reviews, raise `DELEGATION_INPUT_BYTES` **and** `REVIEWER_CONTEXT_TOKENS`: the worker counts one token per byte to stay safe, so the default context admits only about 6 KB of text. A larger context uses more GPU memory; check `ollama ps` for CPU offload after changing it.
+
+### Cloud-hosted or slow GPU host
+
+Loading a large model and calling a worker over the internet both take longer than the defaults allow. Start with these values, then adjust them to what you measure:
+
+```ini
+# dispatcher.env
+DELEGATION_INPUT_BYTES=24576
+DELEGATION_RUN_TIMEOUT_MS=900000
+DISPATCHER_WORKER_TIMEOUT_MS=10000
+DISPATCHER_QUEUE_TIMEOUT_MS=1800000
+
+# worker.env
+DELEGATION_INPUT_BYTES=24576
+DELEGATION_RUN_TIMEOUT_MS=900000
+REVIEWER_CONTEXT_TOKENS=32768
+REVIEWER_OUTPUT_TOKENS=4096
+REVIEWER_OUTPUT_BYTES=16384
+
+# adapter.env
+DELEGATION_INPUT_BYTES=24576
+```
+
+A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails.
+
 ## Live release checklist (T017)
 
 Use the real VS Code and IntelliJ Copilot Agent sessions, one dispatcher, and two distinct physical hosts: A for Lead and B for Reviewer. For the single-slot and outage checks, B must be the only eligible Reviewer worker. Run in an approved test window on the dedicated deployment. Use only synthetic text and inspect the tool arguments before approving each call.
@@ -106,4 +150,5 @@ Mark T017 complete only after all four checks pass. The automated fake-Ollama su
 
 - [Architecture](./ARCHITECTURE.md)
 - [MVP specification](./SPECIFICATION.md)
-- [Implementation plan](./plan.md)
+- [Implementation plan (v1)](./plan.md)
+- [Coding agent plan (v2)](./plan-v2.md)

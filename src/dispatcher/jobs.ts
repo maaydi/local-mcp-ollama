@@ -7,11 +7,12 @@ import {
   type DispatcherSubmit,
   type JobStatus,
 } from "../contracts.js";
-// TODO this hardcoded config should be moved to config file .env file
-const queueLimit = 10;
-const queueTimeoutMs = 60_000;
-const retentionLimit = 100;
-const retentionMs = 30 * 60_000;
+import {
+  queueLimit,
+  queueTimeoutMs,
+  retentionLimit,
+  retentionMs,
+} from "../limits.js";
 
 type TerminalStatus = Extract<DispatcherJobStatus, { finished_at: string }>;
 type Review = Pick<DispatcherSubmit, "task" | "context">;

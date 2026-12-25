@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { bearerTokenMatches } from "../auth.js";
 import { readWorkerConfig } from "../config.js";
 import { JobError, jobId, runRequest } from "../contracts.js";
+import { bodyLimit } from "../limits.js";
 import { createJobs } from "./jobs.js";
 import { createOllama } from "./ollama.js";
 
@@ -30,7 +31,7 @@ const jobs = createJobs(
 );
 const app = Fastify({
   ...(tls && { https: { key: tls[0], cert: tls[1] } }),
-  bodyLimit: 110 * 1024,
+  bodyLimit,
 });
 const authorized = bearerTokenMatches(config.REVIEWER_TOKEN);
 

@@ -1,0 +1,52 @@
+import { z } from "zod";
+
+const limit = (fallback: number, min: number, max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,10}$/)
+    .transform(Number)
+    .pipe(z.number().min(min).max(max))
+    .default(fallback);
+const day = 24 * 60 * 60_000;
+
+const parsed = z
+  .object({
+    // Must match on every process that uses them.
+    DELEGATION_INPUT_BYTES: limit(16 * 1024, 1024, 1024 * 1024),
+    DELEGATION_RUN_TIMEOUT_MS: limit(180_000, 1000, day),
+    // Adapter
+    DISPATCHER_REQUEST_TIMEOUT_MS: limit(2000, 100, 60_000),
+    // Dispatcher
+    DISPATCHER_WORKER_TIMEOUT_MS: limit(2000, 500, 60_000),
+    DISPATCHER_QUEUE_LIMIT: limit(10, 1, 1000),
+    DISPATCHER_QUEUE_TIMEOUT_MS: limit(60_000, 1000, day),
+    DISPATCHER_RETENTION_LIMIT: limit(100, 1, 10_000),
+    DISPATCHER_RETENTION_MS: limit(30 * 60_000, 1000, day),
+    // Worker
+    REVIEWER_OUTPUT_BYTES: limit(8 * 1024, 256, 1024 * 1024),
+    REVIEWER_CONTEXT_TOKENS: limit(8192, 2048, 1024 * 1024),
+    REVIEWER_OUTPUT_TOKENS: limit(768, 1, 128 * 1024),
+  })
+  .safeParse(process.env);
+if (!parsed.success) {
+  throw new Error(
+    `Invalid limits: ${parsed.error.issues.map((issue) => issue.path.join(".")).join(", ")}`,
+  );
+}
+
+export const {
+  DELEGATION_INPUT_BYTES: inputBytes,
+  DELEGATION_RUN_TIMEOUT_MS: runTimeoutMs,
+  DISPATCHER_REQUEST_TIMEOUT_MS: requestTimeoutMs,
+  DISPATCHER_WORKER_TIMEOUT_MS: controlTimeoutMs,
+  DISPATCHER_QUEUE_LIMIT: queueLimit,
+  DISPATCHER_QUEUE_TIMEOUT_MS: queueTimeoutMs,
+  DISPATCHER_RETENTION_LIMIT: retentionLimit,
+  DISPATCHER_RETENTION_MS: retentionMs,
+  REVIEWER_OUTPUT_BYTES: outputBytes,
+  REVIEWER_CONTEXT_TOKENS: contextTokens,
+  REVIEWER_OUTPUT_TOKENS: outputTokens,
+} = parsed.data;
+
+// JSON can escape one input byte as six, plus room for the request envelope.
+export const bodyLimit = 6 * inputBytes + 14 * 1024;
