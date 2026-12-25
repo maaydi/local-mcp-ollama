@@ -108,8 +108,11 @@ Lead must now write the job ID in every reply and check it before saying whether
 | IDE approval | VS Code also asked before each delegate call, including `delegate_apply` |
 | Tests in the project after applying | 5 of 5 passed |
 | Coder task for a test file that does not exist | Lead looked for the file, said that it is missing, named the only tracked test, and submitted nothing |
+| Question whether the earlier job really ran | Lead looked up the job ID with `delegate_status` first, then answered correctly |
+| Second small change: one test for an empty list | Correct and applied after a "yes". Coder also removed the indentation of one line it had no reason to change; Lead pointed that out. |
+| Third small change, answered with a "no" | Nothing was applied or edited. Lead wrote nothing itself and gave the ID of the job that stays available. |
 
-**Not checked yet:** what Lead does after a "no", and when asked about an earlier job. Nothing has been checked in IntelliJ.
+**Not checked yet:** everything in IntelliJ. The check with the dispatcher stopped was not repeated with a fixed model.
 
 ## Ollama behavior (T020)
 
