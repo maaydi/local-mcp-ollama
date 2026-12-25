@@ -37,7 +37,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
   let closed = false;
 
   const matches = ({ binding }: Replica, agent: string, profile: string) =>
-    binding.agent_id === agent && binding.model_profile === profile;
+    binding.agent_ids.includes(agent) && binding.model_profile === profile;
   const healthy = ({ observed, quarantinedInstance, failures }: Replica) =>
     observed !== undefined && observed.state !== "draining" && quarantinedInstance === undefined && failures < failedProbeLimit;
 
@@ -64,7 +64,8 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
     }
     if (closed) return;
     if (response) {
-      if (response.host_id !== replica.binding.host_id || !matches(replica, response.agent_id, response.model_profile)) {
+      if (response.host_id !== replica.binding.host_id || response.model_profile !== replica.binding.model_profile ||
+          !replica.binding.agent_ids.every((agent) => response?.agent_ids.some((served) => served === agent))) {
         replica.observed = undefined;
         replica.failures = failedProbeLimit;
         reportProbeFailure(replica, "WORKER_IDENTITY_MISMATCH");
@@ -211,7 +212,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
           const state = parent_excluded ? "excluded" : quarantinedInstance ? "draining" :
             offline ? "offline" : observed.state === "draining" ? "draining" : busy ? "busy" : "ready";
           return {
-            host_id: binding.host_id, agent_ids: [binding.agent_id], state, active: busy ? 1 : 0,
+            host_id: binding.host_id, agent_ids: binding.agent_ids, state, active: busy ? 1 : 0,
             slots: 1, parent_excluded,
           };
         }),

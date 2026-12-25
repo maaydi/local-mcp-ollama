@@ -1,7 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { WorkerBinding } from "../config.js";
-import { errorSchema, JobError, jobStatus, payloadFingerprint, readiness, type JobStatus, type RunRequest } from "../contracts.js";
+import {
+  errorSchema, JobError, jobStatus, payloadFingerprint, readiness, turnFingerprint, turnStatus,
+  type JobStatus, type RunRequest, type TurnRequest, type TurnStatus,
+} from "../contracts.js";
 import { controlTimeoutMs } from "../limits.js";
 
 const reconcileTimeoutMs = 5 * controlTimeoutMs;
@@ -20,7 +23,7 @@ const rejections = new Map([
 ]);
 
 interface RequestOptions {
-  body?: RunRequest;
+  body?: RunRequest | TurnRequest;
   method?: "GET" | "POST";
   instance?: string;
   fingerprint?: string;
@@ -77,32 +80,39 @@ async function request<S extends z.ZodType>(
   return parsed.data;
 }
 
-function verifyJob(worker: WorkerBinding, id: string, status: JobStatus) {
+type AnyStatus = JobStatus | TurnStatus;
+
+function verifyJob<T extends AnyStatus>(worker: WorkerBinding, id: string, status: T) {
   if (status.job_id !== id || status.host_id !== worker.host_id ||
-      status.agent_id !== worker.agent_id || status.model_profile !== worker.model_profile) {
+      !worker.agent_ids.includes(status.agent_id) || status.model_profile !== worker.model_profile) {
     throw new JobError("WORKER_PROTOCOL_ERROR", "Job status does not match the assigned worker.");
   }
   return status;
 }
 
-async function status(worker: WorkerBinding, id: string, instance: string, options?: { fingerprint: string; timeout: number }) {
-  return verifyJob(worker, id, await request(worker, `/v1/jobs/${id}`, jobStatus, { instance, ...options }));
+async function readJob<T extends AnyStatus>(worker: WorkerBinding, schema: z.ZodType<T>, id: string, instance: string, options?: RequestOptions) {
+  return verifyJob(worker, id, await request(worker, `/v1/jobs/${id}`, schema, { instance, ...options }));
 }
 
-async function submit(worker: WorkerBinding, body: RunRequest) {
+async function cancelJob<T extends AnyStatus>(worker: WorkerBinding, schema: z.ZodType<T>, id: string, instance: string) {
+  return verifyJob(worker, id, await request(worker, `/v1/jobs/${id}/cancel`, schema, { method: "POST", instance }));
+}
+
+async function submitJob<T extends AnyStatus>(
+  worker: WorkerBinding, path: string, schema: z.ZodType<T>, body: RunRequest | TurnRequest, fingerprint: string,
+) {
   try {
-    return verifyJob(worker, body.job_id, await request(worker, "/v1/jobs", jobStatus, { body }));
+    return verifyJob(worker, body.job_id, await request(worker, path, schema, { body }));
   } catch (error) {
     if (!(error instanceof JobError) || error instanceof WorkerRejected) throw error;
   }
 
   const deadline = performance.now() + reconcileTimeoutMs;
-  const fingerprint = payloadFingerprint(body);
   for (;;) {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) break;
     try {
-      return await status(worker, body.job_id, body.instance_id, { fingerprint, timeout: Math.min(controlTimeoutMs, remaining) });
+      return await readJob(worker, schema, body.job_id, body.instance_id, { fingerprint, timeout: Math.min(controlTimeoutMs, remaining) });
     } catch (error) {
       if (!(error instanceof JobError)) throw error;
       if (error.code === "WORKER_INSTANCE_MISMATCH") break;
@@ -115,9 +125,12 @@ async function submit(worker: WorkerBinding, body: RunRequest) {
 
 export const workerControl = {
   probe: (worker: WorkerBinding) => request(worker, "/v1/status", readiness),
-  submit,
-  status,
-  async cancel(worker: WorkerBinding, id: string, instance: string) {
-    return verifyJob(worker, id, await request(worker, `/v1/jobs/${id}/cancel`, jobStatus, { method: "POST", instance }));
-  },
+  submit: (worker: WorkerBinding, body: RunRequest) =>
+    submitJob(worker, "/v1/jobs", jobStatus, body, payloadFingerprint(body)),
+  status: (worker: WorkerBinding, id: string, instance: string) => readJob(worker, jobStatus, id, instance),
+  cancel: (worker: WorkerBinding, id: string, instance: string) => cancelJob(worker, jobStatus, id, instance),
+  submitTurn: (worker: WorkerBinding, body: TurnRequest) =>
+    submitJob(worker, "/v1/turns", turnStatus, body, turnFingerprint(body)),
+  turnStatus: (worker: WorkerBinding, id: string, instance: string) => readJob(worker, turnStatus, id, instance),
+  cancelTurn: (worker: WorkerBinding, id: string, instance: string) => cancelJob(worker, turnStatus, id, instance),
 };

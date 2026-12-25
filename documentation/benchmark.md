@@ -19,4 +19,19 @@ All runs use synthetic tasks from [`scripts/model-trial.mjs`](../scripts/model-t
 
 **Limits of this result:** one run of ten small tasks, with prompts of at most 2,617 tokens. It shows reliable tool use, not success on real projects. Ollama reported only 4.2 GB of GPU memory for this model, which does not fit the measured speed. Use `nvidia-smi` on the host to confirm placement.
 
+## Ollama behavior (T020)
+
+**2026-12-25, same host and version**, with synthetic prompts through the tunnel. Each check ran once.
+
+| Question | Observed | Used for |
+|---|---|---|
+| Thinking levels of `muse-glimmer-1.5:30b` | `low`, `medium`, `high`, `xhigh`. **The default is `xhigh`.** | Set a level for every agent. The trial above used `low`. |
+| Prompt larger than `num_ctx`, with `truncate: false` | Rejected within 1 s with HTTP 400 | Turns send this, so messages are never dropped silently |
+| Client disconnects while the model is generating | A new request finished 1.8 s later, so generation had stopped | Safe to recover after a failed turn |
+| Unload with `keep_alive: 0` | `/api/ps` was empty 2.5 s later | Proof that the slot is free |
+| `/api/ps` while a model is loading | Does **not** list it | An empty list alone is not proof |
+| Where tool calls arrive | The last call came in the final event, with `done: true` | The worker reads calls from every event |
+
+Still open: whether an aborted load continues in the background. The check was stopped because another client loaded the model with a 131,072-token context, a size these tests never used.
+
 **Not measured yet:** 64k context, higher thinking levels, other models, and the v1 benchmark (T018).

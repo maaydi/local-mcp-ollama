@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { inputBytes, runTimeoutMs } from "./limits.js";
+import { inputBytes, runTimeoutMs, turnBytes } from "./limits.js";
 
 export const agentId = "reviewer";
+/** Agents whose loop runs in the dispatcher, one model turn per worker job. */
+export const turnAgent = z.enum(["explorer", "coder"]);
+export const agentName = z.enum([agentId, ...turnAgent.options]);
+export type AgentName = z.infer<typeof agentName>;
 export const hostId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 export const jobId = z.uuid();
 const payload = {
@@ -108,6 +112,91 @@ export const jobStatus = z.discriminatedUnion("state", [
 ]);
 export type JobStatus = z.infer<typeof jobStatus>;
 
+const toolCall = z.strictObject({
+  id: z.string().max(256).optional(),
+  // Not checked against the tool list: the loop reports unknown names to the model.
+  name: z.string().max(256),
+  arguments: z.record(z.string(), z.unknown()),
+});
+export type ToolCall = z.infer<typeof toolCall>;
+const assistantMessage = z.strictObject({
+  role: z.literal("assistant"),
+  content: z.string(),
+  thinking: z.string().optional(),
+  tool_calls: z.array(toolCall).optional(),
+});
+const turnMessage = z.discriminatedUnion("role", [
+  z.strictObject({ role: z.enum(["system", "user"]), content: z.string() }),
+  assistantMessage,
+  z.strictObject({
+    role: z.literal("tool"),
+    tool_name: z.string().max(256),
+    tool_call_id: z.string().max(256).optional(),
+    content: z.string(),
+  }),
+]);
+export type TurnMessage = z.infer<typeof turnMessage>;
+const turnPayload = z.object({
+  messages: z.array(turnMessage).min(1),
+  tools: z
+    .array(
+      z.strictObject({
+        name: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+        description: z.string(),
+        parameters: z.record(z.string(), z.unknown()),
+      }),
+    )
+    .max(20),
+});
+export const turnRequest = z
+  .strictObject({
+    job_id: jobId,
+    agent_id: turnAgent,
+    model_profile: hostId,
+    host_id: hostId,
+    instance_id: z.uuid(),
+    run_timeout_ms: z.literal(runTimeoutMs),
+    ...turnPayload.shape,
+  })
+  .refine(
+    ({ messages, tools }) =>
+      Buffer.byteLength(JSON.stringify({ messages, tools })) <= turnBytes,
+    "Messages and tools exceed the turn byte limit",
+  );
+export type TurnRequest = z.infer<typeof turnRequest>;
+export function turnFingerprint(turn: Pick<TurnRequest, "messages" | "tools">) {
+  // Parsing puts the keys in one order, so both ends hash the same text.
+  return createHash("sha256")
+    .update(JSON.stringify(turnPayload.parse(turn)))
+    .digest("hex");
+}
+
+const turnResult = z.strictObject({
+  message: assistantMessage,
+  /** The model stopped at a token limit, so the message may be incomplete. */
+  truncated: z.boolean(),
+  tokens: z.strictObject({
+    prompt: z.number().int().min(0),
+    output: z.number().int().min(0),
+    context_limit: z.number().int().min(1),
+  }),
+});
+export type TurnResult = z.infer<typeof turnResult>;
+const turnFields = { ...jobFields, agent_id: turnAgent };
+export const turnStatus = z.discriminatedUnion("state", [
+  z.strictObject({ ...turnFields, state: z.literal("running") }),
+  z.strictObject({ ...turnFields, ...cancelRequestedFields }),
+  z.strictObject({ ...turnFields, ...cancelledFields }),
+  z.strictObject({
+    ...turnFields,
+    state: z.literal("succeeded"),
+    finished_at: z.iso.datetime(),
+    result: turnResult,
+  }),
+  z.strictObject({ ...turnFields, ...failureFields }),
+]);
+export type TurnStatus = z.infer<typeof turnStatus>;
+
 const dispatcherOptionalExecutionFields = {
   ...dispatcherJobFields,
   ...z.object(executionFields).partial().shape,
@@ -160,7 +249,7 @@ export type WorkersStatus = z.infer<typeof workersStatus>;
 export const readiness = z.strictObject({
   host_id: hostId,
   instance_id: z.uuid(),
-  agent_id: z.literal(agentId),
+  agent_ids: z.array(agentName).min(1),
   model_profile: hostId,
   state: z.enum(["ready", "busy", "draining"]),
   warm: z.boolean().optional(),

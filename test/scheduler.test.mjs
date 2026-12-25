@@ -18,7 +18,7 @@ const submit = (jobs, key) =>
 const worker = (host_id, model_profile = "fast") => ({
   host_id,
   model_profile,
-  agent_id: "reviewer",
+  agent_ids: ["reviewer"],
   url: `https://${host_id}.example.invalid`,
   token: "synthetic-token",
 });
@@ -31,7 +31,7 @@ function fixture(t, workers, queueFor = (jobs) => jobs) {
       entry.host_id,
       {
         host_id: entry.host_id,
-        agent_id: entry.agent_id,
+        agent_ids: entry.agent_ids,
         model_profile: entry.model_profile,
         instance_id: randomUUID(),
         state: "ready",
@@ -55,7 +55,7 @@ function fixture(t, workers, queueFor = (jobs) => jobs) {
       const status = {
         job_id: request.job_id,
         host_id: entry.host_id,
-        agent_id: entry.agent_id,
+        agent_id: request.agent_id,
         model_profile: entry.model_profile,
         model: "test-model",
         state: "running",
@@ -332,6 +332,27 @@ test("a run timeout is not confirmation of cancellation, even when readiness rep
     sent.map(({ job_id }) => job_id),
     [id],
   );
+});
+
+test("a worker must serve every agent in its inventory entry, and may serve more", async (t) => {
+  const shared = { ...worker("gpu-b"), agent_ids: ["reviewer", "explorer"] };
+  const { scheduler, found } = fixture(t, [shared]);
+  found.get("gpu-b").agent_ids = ["reviewer"];
+  await scheduler.tick();
+  assert.throws(() => scheduler.admit("reviewer", "fast"), {
+    code: "NO_HEALTHY_WORKER",
+  });
+  found.get("gpu-b").agent_ids = ["coder", "explorer", "reviewer"];
+  await scheduler.tick();
+  scheduler.admit("reviewer", "fast");
+  scheduler.admit("explorer", "fast");
+  assert.throws(() => scheduler.admit("coder", "fast"), {
+    code: "NO_ELIGIBLE_WORKER",
+  });
+  assert.deepEqual(scheduler.workers().workers[0].agent_ids, [
+    "reviewer",
+    "explorer",
+  ]);
 });
 
 async function workerEndpoint(t, answer) {

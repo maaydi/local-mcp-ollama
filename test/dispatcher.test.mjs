@@ -13,7 +13,7 @@ const config = {
   DISPATCHER_WORKERS: [
     {
       host_id: "gpu-b",
-      agent_id: "reviewer",
+      agent_ids: ["reviewer"],
       model_profile: "fast",
       url: "https://reviewer.example.invalid",
       token: "synthetic-token",
@@ -21,10 +21,10 @@ const config = {
   ],
 };
 const busyWorker = {
-  async probe({ host_id, agent_id, model_profile }) {
+  async probe({ host_id, agent_ids, model_profile }) {
     return {
       host_id,
-      agent_id,
+      agent_ids,
       model_profile,
       instance_id: randomUUID(),
       state: "busy",

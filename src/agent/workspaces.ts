@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { hostId } from "../contracts.js";
+import { hostId, turnAgent } from "../contracts.js";
 import { git } from "./git.js";
 
 const argument = z
@@ -12,7 +12,7 @@ const argument = z
 const workspace = z.strictObject({
   id: hostId,
   path: z.string().refine(isAbsolute, "Use an absolute path"),
-  agents: z.array(z.enum(["explorer", "coder"])).min(1),
+  agents: z.array(turnAgent).min(1),
   /** Named commands for run_command, each as an argument list and never a shell string. */
   commands: z.record(hostId, z.array(argument).min(1)).default({}),
 });

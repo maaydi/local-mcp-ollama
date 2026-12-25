@@ -2,8 +2,8 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { readFile } from "node:fs/promises";
 import { bearerTokenMatches } from "../auth.js";
 import { readWorkerConfig } from "../config.js";
-import { JobError, jobId, runRequest } from "../contracts.js";
-import { bodyLimit } from "../limits.js";
+import { JobError, jobId, runRequest, turnRequest } from "../contracts.js";
+import { bodyLimit, turnBodyLimit } from "../limits.js";
 import { createJobs } from "./jobs.js";
 import { createOllama } from "./ollama.js";
 
@@ -21,12 +21,19 @@ const ollama = createOllama(
   config.REVIEWER_OLLAMA_PORT ?? 11434,
   config.REVIEWER_OLLAMA_MODEL,
   instructions,
+  {
+    reviewer: config.REVIEWER_THINK,
+    explorer: config.EXPLORER_THINK,
+    coder: config.CODER_THINK,
+  },
 );
 await ollama.checkUnloaded();
+await ollama.checkModel(config.WORKER_AGENTS);
 const jobs = createJobs(
   config.REVIEWER_WORKER_HOST_ID,
   config.REVIEWER_MODEL_PROFILE,
   config.REVIEWER_OLLAMA_MODEL,
+  config.WORKER_AGENTS,
   ollama,
 );
 const app = Fastify({
@@ -95,6 +102,20 @@ app.post("/v1/jobs", async (request, reply) => {
   const { status, replay } = jobs.submit(parsed.data);
   return reply.code(replay ? 200 : 202).send(status);
 });
+app.post(
+  "/v1/turns",
+  { bodyLimit: turnBodyLimit },
+  async (request, reply) => {
+    const parsed = turnRequest.safeParse(request.body);
+    if (!parsed.success)
+      throw new JobError(
+        "INVALID_INPUT",
+        "Invalid model turn, agent binding, or input limits.",
+      );
+    const { status, replay } = jobs.submit(parsed.data);
+    return reply.code(replay ? 200 : 202).send(status);
+  },
+);
 type JobRequest = FastifyRequest<{ Params: { job_id: string } }>;
 
 function checkedJobId(request: JobRequest) {

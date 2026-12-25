@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { hostId } from "./contracts.js";
+import { agentName, hostId } from "./contracts.js";
 
 const token = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 const port = z
@@ -20,15 +20,26 @@ const workerUrl = z.url({ protocol: /^https$/ }).refine((value) => {
     !url.hash
   );
 });
+const unique = (values: string[]) => new Set(values).size === values.length;
 const workerInventory = z
   .array(
-    z.strictObject({
-      host_id: hostId,
-      url: workerUrl,
-      token,
-      agent_id: hostId,
-      model_profile: hostId,
-    }),
+    z
+      .strictObject({
+        host_id: hostId,
+        url: workerUrl,
+        token,
+        agent_id: hostId.optional(), // v1 format: one agent
+        agent_ids: z.array(agentName).min(1).refine(unique).optional(),
+        model_profile: hostId,
+      })
+      .refine(
+        ({ agent_id, agent_ids }) => !agent_id !== !agent_ids,
+        { message: "Set either agent_ids or agent_id", path: ["agent_ids"] },
+      )
+      .transform(({ agent_id, agent_ids, ...worker }) => ({
+        ...worker,
+        agent_ids: agent_ids ?? (agent_id ? [agent_id] : []),
+      })),
   )
   .refine(
     (workers) =>
@@ -80,7 +91,24 @@ const dispatcherConfig = z.object({
     })
     .pipe(workerInventory),
 });
+// Checked against the levels the model reports when the worker starts.
+const think = z
+  .string()
+  .regex(/^[a-z]{1,32}$/)
+  .transform((value) =>
+    value === "true" ? true : value === "false" ? false : value,
+  )
+  .optional();
+export type ThinkLevel = string | boolean;
 const workerFields = {
+  WORKER_AGENTS: z
+    .string()
+    .default(agentName.enum.reviewer)
+    .transform((value) => value.split(",").map((name) => name.trim()))
+    .pipe(z.array(agentName).refine(unique)),
+  REVIEWER_THINK: think,
+  EXPLORER_THINK: think,
+  CODER_THINK: think,
   REVIEWER_WORKER_HOST_ID: hostId,
   REVIEWER_MODEL_PROFILE: hostId,
   REVIEWER_TOKEN: token,

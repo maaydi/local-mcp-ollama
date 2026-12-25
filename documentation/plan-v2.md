@@ -108,7 +108,7 @@ sequenceDiagram
 This is the biggest risk, so it comes first. Everything after it depends on a model that calls tools reliably and fits host B.
 
 - [ ] T019 Complete the remaining [T017 checks](./README.md#live-release-checklist-t017) on the live hosts. v2 relies on the same queueing, isolation, and recovery.
-- [ ] T020 On B, record the GPU model, VRAM, and Ollama version. Confirm what this Ollama version does when a prompt exceeds `num_ctx`, when a client disconnects during generation, and when a model is unloaded with `keep_alive: 0`. The Ollama documentation does not state the first two.
+- [ ] T020 On B, record the GPU model, VRAM, and Ollama version. Confirm what this Ollama version does when a prompt exceeds `num_ctx`, when a client disconnects during generation, and when a model is unloaded with `keep_alive: 0`. The Ollama documentation does not state the first two. **Partly done (2026-12-25):** the Ollama behavior is [recorded](./benchmark.md#ollama-behavior-t020); GPU placement and what happens to an aborted model load are still open.
 - [x] T021 Write `scripts/model-trial.mjs`: a minimal loop against Ollama with ten small synthetic tasks (find a definition, fix a failing test, rename a function). Score valid tool calls, tasks solved, and time per task. It also has an automated test against a fake Ollama.
 - [ ] T022 Run it on B for each candidate at 32k and 64k context, and at a low and a higher thinking level. Record tokens per second and VRAM in `documentation/benchmark.md`. Do the outstanding v1 benchmark (T018) in the same session.
 
@@ -131,11 +131,11 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 ### Phase 1 — Model turns with tools
 
-- [ ] T023 Add turn contracts to `src/contracts.ts`: messages, tool definitions, tool calls, and token counts, with separate size limits. Leave the v1 review contract unchanged.
-- [ ] T024 Extend `src/worker/ollama.ts` to send `tools`, collect streamed `thinking`, `content`, and `tool_calls`, and return the token counts. Make the thinking level an operator setting per agent. Ollama links a tool result to its call only by `tool_name`, so run calls and return results in order.
-- [ ] T025 Accept turn jobs in `src/worker/jobs.ts` and `src/worker/index.ts`, reusing slot reservation and reconciliation.
-- [ ] T026 Let the worker recover without an operator: after a failed turn, unload the model and return to `ready` only once `/api/ps` shows it is gone. Use this only if T020 confirms it is safe; otherwise keep v1's draining state.
-- [ ] T027 Allow several agents per worker in `DISPATCHER_WORKERS`, so B can serve Reviewer, Explorer, and Coder through its one slot. Keep accepting the v1 format.
+- [x] T023 Add turn contracts to `src/contracts.ts`: messages, tool definitions, tool calls, and token counts, with separate size limits. Leave the v1 review contract unchanged.
+- [x] T024 Extend `src/worker/ollama.ts` to send `tools`, collect streamed `thinking`, `content`, and `tool_calls`, and return the token counts. Make the thinking level an operator setting per agent. Ollama 0.40.26 gives each call an `id`, which goes back as `tool_call_id`; older versions link only by `tool_name`, so still run calls and return results in order.
+- [x] T025 Accept turn jobs in `src/worker/jobs.ts` and `src/worker/index.ts`, reusing slot reservation and reconciliation.
+- [x] T026 Let the worker recover without an operator: after a failed turn, unload the model and return to `ready` only once `/api/ps` shows it is gone. Use this only if T020 confirms it is safe; otherwise keep v1's draining state. **Result:** used when `/api/ps` listed the model first. It does not list a model that is still loading, so a timeout during loading still drains the worker. Failed reviews also keep v1's behavior.
+- [x] T027 Allow several agents per worker in `DISPATCHER_WORKERS`, so B can serve Reviewer, Explorer, and Coder through its one slot. Keep accepting the v1 format.
 
 ### Phase 2 — Explorer (read-only)
 
@@ -144,7 +144,7 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 - [x] T030 Implement one path guard in `src/agent/paths.ts` and use it in every file tool. Resolve real paths on each access. Cover Windows cases: drive letters, UNC paths, alternate data streams, reserved names, and case differences.
 - [x] T031 Implement `list_files`, `read_file`, and `search` in `src/agent/tools/`, with line numbers, paging, binary detection, and output caps.
 - [ ] T032 Implement the loop in `src/agent/loop.ts`: validate each call, return tool errors to the model, stop on repeated identical calls, and enforce limits. When the reported token count nears the context limit, replace the oldest tool results with a short placeholder. Replace many at once and rarely: each change discards Ollama's prompt cache, and rereading 13,000 tokens took 44 s on B.
-- [ ] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job.
+- [ ] T033 Hold the worker for the whole run in `src/dispatcher/scheduler.ts`. On cancel, stop before the next turn or tool call. Give agent jobs their own queue deadline, because v1's 60 s would expire behind one coding job. When the worker itself reports a failed turn, rely on its next probed state instead of v1's quarantine; keep the quarantine for `DISPATCH_UNKNOWN`.
 - [ ] T034 Expose `delegate_explorer`, add progress to `delegate_status`, and write `config/agents/explorer.md`.
 
 **Milestone A:** from both IDEs, Lead gets a correct, referenced answer about a real repository without pasting any code.

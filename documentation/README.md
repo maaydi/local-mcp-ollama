@@ -27,6 +27,21 @@ node --env-file=config\local\worker.env dist\worker\index.js
 
 The worker refuses to start if its dedicated Ollama already has a model loaded. If inference fails without a confirmed completion, the worker stops accepting new work. Investigate Ollama locally, then restart the dedicated Ollama instance and the worker. Restarting the worker clears in-memory jobs and idempotency records.
 
+### Agents and thinking level
+
+One worker can serve several agents with the same model, one job at a time. Set these in `worker.env`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WORKER_AGENTS` | `reviewer` | Comma-separated: `reviewer`, `explorer`, `coder`. Must include every agent the dispatcher lists for this worker. |
+| `REVIEWER_THINK`, `EXPLORER_THINK`, `CODER_THINK` | Not set: the model's default | `true`, `false`, or a level the model supports |
+
+**Set the thinking level explicitly.** Some models default to their slowest level: `muse-glimmer-1.5:30b` uses `xhigh`. Its [trial](./benchmark.md) passed with `low`. At startup, the worker asks Ollama which levels and tools the model supports and refuses settings it cannot follow.
+
+If a turn for `explorer` or `coder` fails, the worker unloads the model and resumes by itself once Ollama confirms it. A failed review, or a timeout while the model is still loading, still needs the manual restart described above.
+
+Update the worker and the dispatcher together: this version changes what the worker reports about its agents, so a mismatched pair shows the worker as `offline`.
+
 ### Optional: run behind an HTTPS tunnel on B
 
 When ngrok runs on the same host as the worker, it can terminate public HTTPS without any worker certificate files. In `worker.env`, set `REVIEWER_TRANSPORT=http` and `REVIEWER_BIND_HOST=127.0.0.1`. Remove `REVIEWER_TLS_CERT` and `REVIEWER_TLS_KEY` entirely, and keep `REVIEWER_TOKEN`. Without an explicit `http` setting, the worker defaults to HTTPS and requires both TLS files.
@@ -41,7 +56,7 @@ Configure the policy to [allow only the workstation's public egress IPs](https:/
 
 ## Workstation: start one dispatcher
 
-After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, HTTPS origin, worker bearer token, agent ID, and model profile. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting the dispatcher so it trusts the worker certificate. Do not disable certificate validation.
+After building, copy [the dispatcher example](../config/dispatcher.env.example) into ignored `config/local/dispatcher.env`. Generate a separate `DISPATCHER_TOKEN` for the loopback API. Set `REVIEWER_PARENT_HOST_ID` to A and `REVIEWER_MODEL_PROFILE` to the approved profile. In `DISPATCHER_WORKERS`, list each worker's physical host ID, HTTPS origin, worker bearer token, `agent_ids`, and model profile. The older `agent_id` with a single agent still works. Use one entry per physical host. The values for B must match its worker setup. If needed, set `NODE_EXTRA_CA_CERTS` before starting the dispatcher so it trusts the worker certificate. Do not disable certificate validation.
 
 ```powershell
 node --env-file=config\local\dispatcher.env dist\dispatcher\index.js
@@ -91,8 +106,10 @@ Every limit has a default and can be overridden in the env file of the process t
 | `DISPATCHER_RETENTION_LIMIT` | 100 | Dispatcher |
 | `DISPATCHER_RETENTION_MS` | 1800000 | Dispatcher |
 | `AGENT_TOOL_OUTPUT_BYTES` | 16384 | Dispatcher; largest tool result returned to an agent (v2) |
-| `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker |
+| `AGENT_TURN_BYTES` | 524288 | Dispatcher and worker, with the same value; largest conversation sent in one agent turn (v2) |
+| `REVIEWER_CONTEXT_TOKENS` | 8192 | Worker; used for every agent, because changing it reloads the model |
 | `REVIEWER_OUTPUT_TOKENS` | 768 | Worker |
+| `AGENT_OUTPUT_TOKENS` | 4096 | Worker; per agent turn, including thinking (v2) |
 | `REVIEWER_OUTPUT_BYTES` | 8192 | Worker |
 
 If the run timeouts differ, the worker rejects every job with `INVALID_INPUT`. To accept larger reviews, raise `DELEGATION_INPUT_BYTES` **and** `REVIEWER_CONTEXT_TOKENS`: the worker counts one token per byte to stay safe, so the default context admits only about 6 KB of text. A larger context uses more GPU memory; check `ollama ps` for CPU offload after changing it.
@@ -114,12 +131,13 @@ DELEGATION_RUN_TIMEOUT_MS=900000
 REVIEWER_CONTEXT_TOKENS=32768
 REVIEWER_OUTPUT_TOKENS=4096
 REVIEWER_OUTPUT_BYTES=16384
+REVIEWER_THINK=low
 
 # adapter.env
 DELEGATION_INPUT_BYTES=24576
 ```
 
-A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails.
+A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the default of 768 it can run out before it writes an answer, and the job fails. Set a [thinking level](#agents-and-thinking-level) as well. For Explorer and Coder, use at least 32768 context tokens.
 
 ## Workspaces for v2 agents (in development)
 

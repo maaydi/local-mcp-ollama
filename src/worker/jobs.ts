@@ -1,24 +1,33 @@
 import { randomUUID } from "node:crypto";
 import {
-  agentId,
   JobError,
   payloadFingerprint,
+  turnFingerprint,
+  type AgentName,
   type JobStatus,
   type RunRequest,
+  type TurnRequest,
+  type TurnResult,
+  type TurnStatus,
 } from "../contracts.js";
 
 interface Runner {
   prepare(request: RunRequest): string;
   run(body: string): Promise<{ text: string; truncated: boolean }>;
+  prepareTurn(request: TurnRequest): string;
+  runTurn(body: string): Promise<TurnResult>;
+  unload(): Promise<boolean>;
 }
+type Status = JobStatus | TurnStatus;
 
 export function createJobs(
   host: string,
   modelProfile: string,
   model: string,
+  agents: AgentName[],
   runner: Runner,
 ) {
-  const jobs = new Map<string, { fingerprint: string; status: JobStatus }>();
+  const jobs = new Map<string, { fingerprint: string; status: Status }>();
   const instanceId = randomUUID();
   let state: "ready" | "busy" | "draining" = "ready";
 
@@ -39,33 +48,52 @@ export function createJobs(
 
   setInterval(evict, 60_000).unref();
 
-  function log(status: JobStatus) {
+  function log(status: Status) {
     console.error(
       JSON.stringify({
-        event: "reviewer_job",
+        event: `${status.agent_id}_job`,
         job_id: status.job_id,
         host_id: host,
-        agent_id: agentId,
+        agent_id: status.agent_id,
         model,
         state: status.state,
         ...(status.state === "failed" && { code: status.failure.code }),
+        ...(status.state === "succeeded" &&
+          "tokens" in status.result && { tokens: status.result.tokens }),
       }),
     );
   }
 
-  function submit(request: RunRequest) {
+  // Turns have no side effects, so a failed one only has to leave Ollama idle.
+  async function recover(id: string) {
+    state = (await runner.unload()) ? "ready" : "draining";
+    console.error(
+      JSON.stringify({
+        event: "worker_recovery",
+        job_id: id,
+        host_id: host,
+        state,
+      }),
+    );
+  }
+
+  function submit(request: RunRequest | TurnRequest) {
     evict();
     if (
       request.host_id !== host ||
       request.instance_id !== instanceId ||
-      request.model_profile !== modelProfile
+      request.model_profile !== modelProfile ||
+      !agents.includes(request.agent_id)
     ) {
       throw new JobError(
         "NO_ELIGIBLE_WORKER",
-        "Reviewer host, instance, or model profile does not match.",
+        "Worker host, instance, agent, or model profile does not match.",
       );
     }
-    const fingerprint = payloadFingerprint(request);
+    const fingerprint =
+      "messages" in request
+        ? turnFingerprint(request)
+        : payloadFingerprint(request);
     const existing = jobs.get(request.job_id);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
@@ -80,25 +108,28 @@ export function createJobs(
       throw new JobError(
         state === "busy" ? "WORKER_BUSY" : "NO_HEALTHY_WORKER",
         state === "busy"
-          ? "Reviewer is already running a job."
-          : "Reviewer is draining and requires operator attention.",
+          ? "Worker is already running a job."
+          : "Worker is draining and requires operator attention.",
         state === "busy",
       );
     }
 
-    const body = runner.prepare(request);
+    const isTurn = "messages" in request;
+    const body = isTurn
+      ? runner.prepareTurn(request)
+      : runner.prepare(request);
     const now = new Date().toISOString();
     const running = {
       job_id: request.job_id,
-      agent_id: agentId,
+      agent_id: request.agent_id,
       host_id: host,
       model_profile: modelProfile,
       model,
       submitted_at: now,
       started_at: now,
       state: "running",
-    } satisfies JobStatus;
-    const entry: { fingerprint: string; status: JobStatus } = {
+    } as Extract<Status, { state: "running" }>;
+    const entry: { fingerprint: string; status: Status } = {
       fingerprint,
       status: running,
     };
@@ -109,16 +140,23 @@ export function createJobs(
     return { status: running, replay: false };
 
     async function complete() {
+      let unload = false;
       try {
-        const result = await runner.run(body);
+        const result = await (isTurn
+          ? runner.runTurn(body)
+          : runner.run(body));
         state = "ready";
         const finished_at = new Date().toISOString();
         entry.status =
           entry.status.state === "cancel_requested"
             ? { ...running, state: "cancelled", finished_at }
-            : { ...running, state: "succeeded", result, finished_at };
+            : ({
+                ...running,
+                state: "succeeded",
+                result,
+                finished_at,
+              } as Status);
       } catch (error) {
-        state = "draining";
         const failure =
           error instanceof JobError
             ? error
@@ -126,6 +164,10 @@ export function createJobs(
                 "OLLAMA_ERROR",
                 "Local inference failed; check the worker and dedicated Ollama instance.",
               );
+        if (!isTurn) state = "draining";
+        // Ollama refused the prompt before it started generating.
+        else if (failure.code === "CONTEXT_EXCEEDED") state = "ready";
+        else unload = true;
         entry.status = {
           ...running,
           state: "failed",
@@ -135,6 +177,8 @@ export function createJobs(
       }
       log(entry.status);
       evict();
+      // The slot stays busy until Ollama confirms that nothing is loaded.
+      if (unload) await recover(request.job_id);
     }
   }
 
@@ -163,7 +207,7 @@ export function createJobs(
     readiness: () => ({
       host_id: host,
       instance_id: instanceId,
-      agent_id: agentId,
+      agent_ids: agents,
       model_profile: modelProfile,
       state,
     }),

@@ -23,10 +23,13 @@ const parsed = z
     DISPATCHER_RETENTION_LIMIT: limit(100, 1, 10_000),
     DISPATCHER_RETENTION_MS: limit(30 * 60_000, 1000, day),
     AGENT_TOOL_OUTPUT_BYTES: limit(16 * 1024, 1024, 1024 * 1024),
+    // Dispatcher and worker, with the same value
+    AGENT_TURN_BYTES: limit(512 * 1024, 16 * 1024, 16 * 1024 * 1024),
     // Worker
     REVIEWER_OUTPUT_BYTES: limit(8 * 1024, 256, 1024 * 1024),
     REVIEWER_CONTEXT_TOKENS: limit(8192, 2048, 1024 * 1024),
     REVIEWER_OUTPUT_TOKENS: limit(768, 1, 128 * 1024),
+    AGENT_OUTPUT_TOKENS: limit(4096, 1, 128 * 1024),
   })
   .safeParse(process.env);
 if (!parsed.success) {
@@ -45,10 +48,14 @@ export const {
   DISPATCHER_RETENTION_LIMIT: retentionLimit,
   DISPATCHER_RETENTION_MS: retentionMs,
   AGENT_TOOL_OUTPUT_BYTES: toolOutputBytes,
+  AGENT_TURN_BYTES: turnBytes,
   REVIEWER_OUTPUT_BYTES: outputBytes,
   REVIEWER_CONTEXT_TOKENS: contextTokens,
   REVIEWER_OUTPUT_TOKENS: outputTokens,
+  AGENT_OUTPUT_TOKENS: turnOutputTokens,
 } = parsed.data;
 
 // JSON can escape one input byte as six, plus room for the request envelope.
 export const bodyLimit = 6 * inputBytes + 14 * 1024;
+// A turn is measured as JSON, so only the envelope needs room.
+export const turnBodyLimit = turnBytes + 14 * 1024;
