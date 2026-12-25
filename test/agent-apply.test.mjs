@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { recordFiles } from "../dist/agent/changes.js";
 import { createPatchStore } from "../dist/agent/patches.js";
+import { createContainers } from "../dist/agent/container.js";
 import { createAgentRunner } from "../dist/agent/runner.js";
 import { createCopies } from "../dist/agent/workspace.js";
 import { JobError } from "../dist/contracts.js";
@@ -199,7 +200,7 @@ test("old changes are removed, and other files are left alone", async (t) => {
 
 test("a Coder run that fails still saves its work, and reports the original error", async (t) => {
   const { data, copies, workspaces, store, read } = await fixture(t, { "a.txt": "1\n" });
-  const runner = createAgentRunner(workspaces, copies, store, { explorer: "", coder: "You code." });
+  const runner = createAgentRunner(workspaces, copies, store, createContainers(), { explorer: "", coder: "You code." });
   const run = async (last) => {
     const steps = [
       { name: "read_file", arguments: { path: "a.txt" } },
@@ -208,7 +209,7 @@ test("a Coder run that fails still saves its work, and reports the original erro
     const work = { job_id: randomUUID(), agent_id: "coder", workspace: "project", task: "Edit." };
     const saved = [];
     const failure = await runner.run(work, {
-      checkpoint: () => {}, progress: () => {}, saved: (files) => saved.push(files),
+      checkpoint: () => {}, progress: () => {}, saved: (report) => saved.push(report),
       async turn() {
         const call = steps.shift();
         if (!call) return last(join(data, "copies", work.job_id));
@@ -221,7 +222,7 @@ test("a Coder run that fails still saves its work, and reports the original erro
   const lost = () => { throw new JobError("WORKER_RESTARTED", "Restarted."); };
   const failed = await run(lost);
   assert.equal(failed.failure.code, "WORKER_RESTARTED");
-  assert.deepEqual(failed.saved, [1]);
+  assert.deepEqual(failed.saved, [{ changed_files: 1 }]);
   assert.match((await store.read(failed.job_id)).diff, /\n-1\n\+2\n$/);
 
   // If the work cannot be saved either, the first error is still the useful one.
