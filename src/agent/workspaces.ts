@@ -9,12 +9,24 @@ const argument = z
   .string()
   .min(1)
   .refine((value) => !value.includes("\0"));
+const commandLine = z.array(argument).min(1);
 const workspace = z.strictObject({
   id: hostId,
   path: z.string().refine(isAbsolute, "Use an absolute path"),
   agents: z.array(turnAgent).min(1),
+  /** The local container image that commands and setup run in. */
+  image: z
+    .string()
+    .max(255)
+    .regex(/^[a-z0-9][A-Za-z0-9_.\/:@-]*$/)
+    .optional(),
+  /** Runs once per job with network access, before the agent's first turn. */
+  setup: commandLine.optional(),
   /** Named commands for run_command, each as an argument list and never a shell string. */
-  commands: z.record(hostId, z.array(argument).min(1)).default({}),
+  commands: z.record(hostId, commandLine).default({}),
+}).refine(({ image, setup }) => image !== undefined || setup === undefined, {
+  message: "setup needs an image",
+  path: ["image"],
 });
 const workspacesFile = z.strictObject({ workspaces: z.array(workspace).min(1) });
 export type Workspace = z.infer<typeof workspace>;

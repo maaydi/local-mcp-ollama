@@ -7,6 +7,7 @@ import {
   type DispatcherJobStatus,
   type DispatcherSubmit,
   type JobStatus,
+  type SavedReport,
 } from "../contracts.js";
 import {
   agentQueueTimeoutMs,
@@ -232,10 +233,10 @@ export function createDispatcherJobs(
       if (entry && !("finished_at" in entry.status))
         entry.status = { ...entry.status, progress };
     },
-    recordChanges(id: string, changedFiles: number) {
+    recordChanges(id: string, report: SavedReport) {
       const entry = jobs.get(id);
       if (entry && !("finished_at" in entry.status))
-        entry.status = { ...entry.status, changed_files: changedFiles };
+        entry.status = { ...entry.status, ...report };
     },
     completeRun(id: string, result: AgentResult) {
       const entry = jobs.get(id);

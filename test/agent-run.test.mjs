@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -13,6 +13,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { z } from "zod";
 import { runLoop } from "../dist/agent/loop.js";
+import { createContainers } from "../dist/agent/container.js";
 import { createPatchStore } from "../dist/agent/patches.js";
 import { createAgentRunner } from "../dist/agent/runner.js";
 import { defineTool } from "../dist/agent/tools/tool.js";
@@ -277,7 +278,7 @@ const tool = (name, args) => ({ role: "assistant", content: "", tool_calls: [{ f
 const say = (content) => ({ role: "assistant", content });
 
 /** A repository with uncommitted work, and the whole chain from an MCP client to a scripted Ollama. */
-async function stack(t, script) {
+async function stack(t, script, { files = {}, containers = createContainers(), ...workspace } = {}) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-run-")));
   t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5 }));
   const repo = join(directory, "repo");
@@ -288,6 +289,7 @@ async function stack(t, script) {
   git("config", "user.email", "test@example.invalid");
   writeFileSync(join(repo, "app.ts"), "export const limit = 1;\n");
   writeFileSync(join(repo, ".gitignore"), ".env\n");
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(repo, name), content);
   git("add", ".");
   git("commit", "-qm", "base");
   writeFileSync(join(repo, "app.ts"), `// ${marker}\nexport const limit = 2;\n`);
@@ -329,7 +331,7 @@ async function stack(t, script) {
   const messages = t.mock.method(console, "error", () => {});
   const file = join(directory, "workspaces.json");
   writeFileSync(file, JSON.stringify({ workspaces: [
-    { id: "project", path: repo, agents: ["explorer", "coder"] },
+    { id: "project", path: repo, agents: ["explorer", "coder"], ...workspace },
   ] }));
   const workspaces = await loadWorkspaces(file);
   const copies = await createCopies(join(directory, "data"), [repo]);
@@ -342,7 +344,7 @@ async function stack(t, script) {
     DISPATCHER_PROFILE_ID: "lead", DISPATCHER_TOKEN: dispatcherToken, DISPATCHER_PORT: 0,
     REVIEWER_MODEL_PROFILE: "fast", REVIEWER_PARENT_HOST_ID: "gpu-a",
     DISPATCHER_WORKERS: [{ ...binding, url, token }],
-  }, undefined, createAgentRunner(workspaces, copies, patches, { explorer, coder }));
+  }, undefined, createAgentRunner(workspaces, copies, patches, containers, { explorer, coder }));
   t.after(() => app.close());
   const client = new Client({ name: "agent-run-test", version: "1.0.0" });
   t.after(() => client.close());
@@ -352,7 +354,7 @@ async function stack(t, script) {
   }));
   const ask = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent;
   const written = () => JSON.stringify(messages.mock.calls.map(({ arguments: args }) => args)) + logs.join("\n");
-  return { directory, repo, git, before, chats, explorer, coder, ask, written };
+  return { directory, repo, git, before, chats, explorer, coder, ask, written, app };
 }
 
 test("delegate_explorer answers from an isolated copy of a real repository", { timeout: 60_000 }, async (t) => {
@@ -437,4 +439,75 @@ test("delegate_coder edits a copy, and only delegate_apply changes the project",
   assert.equal(git("worktree", "list").split("\n").length, 1);
   assert.match(written(), /changes_applied/);
   assert.doesNotMatch(written(), new RegExp(`${marker}|Raise|app\\.ts|extra`));
+});
+
+const image = process.env.TEST_CONTAINER_IMAGE ?? "node:22-bookworm";
+const noContainer = (await createContainers().unavailable(image)) ?? false;
+
+test("the Coder fixes a failing test, and the reported pass matches a run after applying", { timeout: 90_000, skip: noContainer }, async (t) => {
+  const files = {
+    "sum.mjs": "export const sum = (a, b) => a - b;\n",
+    "sum.test.mjs": `import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { sum } from "./sum.mjs";\ntest("sum", () => assert.equal(sum(2, 3), 5, "${marker}"));\n`,
+  };
+  const runTest = () => tool("run_command", { name: "test" });
+  const { directory, repo, chats, ask, written } = await stack(t, [
+    runTest,
+    () => tool("read_file", { path: "sum.mjs" }),
+    () => tool("edit_file", { path: "sum.mjs", old_text: "a - b", new_text: "a + b" }),
+    runTest,
+    () => say("Fixed."),
+  ], { files, image, commands: { test: ["node", "--test"] } });
+  const manual = () => spawnSync(process.execPath, ["--test"], { cwd: repo, env: { ...process.env, NODE_TEST_CONTEXT: undefined } }).status;
+  assert.notEqual(manual(), 0);
+
+  const { job_id } = await ask("delegate_coder", { request_key: "one", task: "Fix sum.", workspace: "project" });
+  let status = await ask("delegate_status", { job_id, wait_ms: 30_000 });
+  if (!status.finished_at) status = await ask("delegate_status", { job_id, wait_ms: 30_000 });
+  assert.equal(status.state, "succeeded", JSON.stringify(status));
+  const commands = [
+    { name: "test", exit_code: 1, files_changed_since: true },
+    { name: "test", exit_code: 0, files_changed_since: false },
+  ];
+  assert.deepEqual(status.commands, commands);
+  assert.deepEqual((await ask("delegate_changes", { job_id })).commands, commands);
+  assert.equal(chats[0].tools.length, 7);
+  assert.match(chats[1].messages.at(-1).content, /^test ended with exit code 1 after \d+ s\.\n[^]*synthetic-private-marker/);
+  assert.match(chats[4].messages.at(-1).content, /^test ended with exit code 0/);
+
+  assert.notEqual(manual(), 0);
+  await ask("delegate_apply", { job_id });
+  assert.equal(manual(), 0);
+  assert.deepEqual(readdirSync(join(directory, "data", "copies")), []);
+  assert.doesNotMatch(written(), new RegExp(`${marker}|sum|exit code`));
+});
+
+test("stopping the dispatcher stops a running command and keeps the changes", { timeout: 60_000 }, async (t) => {
+  const running = Promise.withResolvers();
+  let stopped = false;
+  const containers = {
+    unavailable: async () => undefined,
+    run: ({ signal }) => new Promise((_resolve, reject) => {
+      running.resolve();
+      signal.addEventListener("abort", () => { stopped = true; reject(signal.reason); });
+    }),
+  };
+  const { directory, chats, ask, app } = await stack(t, [
+    () => tool("write_file", { path: "new.ts", content: "export {};\n" }),
+    () => tool("run_command", { name: "test" }),
+  ], { containers, image: "example", commands: { test: ["npm", "test"] } });
+  const { job_id } = await ask("delegate_coder", { request_key: "one", task: "Add a file.", workspace: "project" });
+  await running.promise;
+  // An open status call must not delay the stop.
+  const waiting = ask("delegate_status", { job_id, wait_ms: 30_000 }).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const started = performance.now();
+  const closing = app.close();
+  while (!stopped && performance.now() - started < 10_000) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(stopped, true);
+  await Promise.all([closing, waiting]);
+  assert.ok(performance.now() - started < 10_000, "stopping took too long");
+  assert.equal(chats.length, 2);
+  assert.deepEqual(readdirSync(join(directory, "data", "copies")), []);
+  const record = JSON.parse(readFileSync(join(directory, "data", "changes", `${job_id}.json`), "utf8"));
+  assert.deepEqual(record.files, [{ path: "new.ts", change: "added" }]);
 });

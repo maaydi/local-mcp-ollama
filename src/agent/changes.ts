@@ -1,7 +1,13 @@
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { JobError, type ChangedFile, type Changes } from "../contracts.js";
+import {
+  JobError,
+  type ChangedFile,
+  type Changes,
+  type CommandReport,
+} from "../contracts.js";
+import type { JobCommands } from "./commands.js";
 import { git, gitWith, withoutFilters } from "./git.js";
 import { resolveInside } from "./paths.js";
 import type { Copy } from "./workspace.js";
@@ -99,6 +105,37 @@ export function recordFiles(repository: string, copy: Copy) {
   return withTree(repository, copy, async (tree) => tree);
 }
 
+/** Lists new files that git ignores. A folder with only such files is one entry, ending with a slash. */
+async function ignoredFiles(run: Run) {
+  return fields(
+    await run(
+      "ls-files",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--directory",
+      "-z",
+    ),
+  );
+}
+export function listIgnored(repository: string, copy: Copy) {
+  return withTree(repository, copy, (_tree, run) => ignoredFiles(run));
+}
+
+/** Compares each run with the job's final files, so that an old pass cannot look current. */
+function reportCommands(
+  { runs, unavailable }: Pick<JobCommands, "runs" | "unavailable">,
+  finalTree: string,
+): CommandReport {
+  return {
+    commands: runs.map(({ tree, ...run }) => ({
+      ...run,
+      files_changed_since: tree !== finalTree,
+    })),
+    ...(unavailable && { commands_unavailable: unavailable }),
+  };
+}
+
 /**
  * Writes everything that changed since start to patchFile, and lists the changed
  * files. Writes no patch if nothing changed or if a change is not supported.
@@ -108,6 +145,7 @@ export function saveChanges(
   copy: Copy,
   start: string,
   patchFile: string,
+  commands?: JobCommands,
 ): Promise<Changes> {
   return withTree(repository, copy, async (end, run, compareTrees) => {
     const compare = (...options: string[]) =>
@@ -143,15 +181,9 @@ export function saveChanges(
       });
     }
 
-    const ignored = fields(
-      await run(
-        "ls-files",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--directory",
-        "-z",
-      ),
+    const installed = new Set(commands?.installed);
+    const ignored = (await ignoredFiles(run)).filter(
+      (path) => !installed.has(path),
     );
     if (files.length > 0) {
       await mkdir(dirname(patchFile), { recursive: true });
@@ -168,6 +200,7 @@ export function saveChanges(
     return {
       files,
       ignored: { files: ignored.slice(0, ignoredLimit), total: ignored.length },
+      ...(commands && reportCommands(commands, end)),
     };
   });
 }

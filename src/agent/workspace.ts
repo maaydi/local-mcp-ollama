@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
@@ -25,12 +25,29 @@ function contains(parent: string, child: string) {
   return !isAbsolute(path) && path.split(sep)[0] !== "..";
 }
 
-function isRunning(pid: number) {
+export function isRunning(pid: number) {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Removes the links below a folder, never what they lead to. On Windows, a container's
+ * link to a folder can only be removed as a folder, which rm does not try.
+ */
+async function removeLinks(folder: string) {
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) await removeLinks(path);
+    else if (entry.isSymbolicLink()) {
+      await unlink(path)
+        .catch(() => rmdir(path))
+        .catch(() => {});
+    }
   }
 }
 
@@ -60,6 +77,7 @@ export async function createCopies(
   async function discard(id: string, repository: string) {
     // Delete the files first. Git then only has to drop its own record, and a
     // changed .git file in the copy cannot redirect it.
+    if (process.platform === "win32") await removeLinks(rootOf(id));
     await rm(rootOf(id), { recursive: true, force: true, maxRetries: 5 });
     try {
       await git(repository, "worktree", "remove", "--force", rootOf(id));

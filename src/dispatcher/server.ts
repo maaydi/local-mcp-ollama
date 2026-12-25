@@ -89,10 +89,13 @@ export function createDispatcher(
     }
   });
   app.addHook("onReady", async () => scheduler.start());
-  app.addHook("onClose", async () => {
+  let closing = false;
+  // Runs before Fastify waits for open requests, so that agents stop at once.
+  app.addHook("preClose", async () => {
+    closing = true;
     await scheduler.close();
-    jobs.close();
   });
+  app.addHook("onClose", async () => jobs.close());
   app.setErrorHandler((error: unknown, _request, reply) => {
     if (error instanceof JobError) {
       const status = errorStatus.get(error.code);
@@ -171,6 +174,8 @@ export function createDispatcher(
             "Job is unknown or has expired.",
           );
         const remaining = deadline - performance.now();
+        // An idle connection would otherwise keep the dispatcher from stopping.
+        if (closing) return reply.header("connection", "close").send(status);
         if (remaining <= 0 || "finished_at" in status) return status;
         await sleep(Math.min(100, remaining));
         if (reply.raw.destroyed) return reply;

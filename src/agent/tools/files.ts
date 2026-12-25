@@ -6,7 +6,7 @@ import { clip, defineTool, page } from "./tool.js";
 
 const maxFileBytes = 5 * 1024 * 1024;
 const maxWalkedFiles = 50_000;
-const skipped = new Set([".git", "node_modules"]);
+const skipped = new Set([".git", "node_modules", ".venv"]);
 
 export const path = z.string().describe("Path relative to the project root");
 const folder = path.default(".");

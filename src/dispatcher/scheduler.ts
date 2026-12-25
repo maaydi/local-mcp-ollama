@@ -169,7 +169,7 @@ export function createScheduler(parent: string, inventory: WorkerBinding[], jobs
           if (closed || cancelled()) throw new JobError("CANCELLED", "The job was cancelled.");
         },
         progress: (value) => jobs.recordProgress(work.job_id, value),
-        saved: (changedFiles) => jobs.recordChanges(work.job_id, changedFiles),
+        saved: (report) => jobs.recordChanges(work.job_id, report),
         turn: (input) => runTurn(replica, instance, work, input),
       });
       if (!closed) jobs.completeRun(work.job_id, result);

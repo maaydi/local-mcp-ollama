@@ -110,6 +110,11 @@ Every limit has a default and can be overridden in the env file of the process t
 | `EXPLORER_TURN_LIMIT` | 20 | Dispatcher; model turns in one Explorer job |
 | `CODER_RUN_TIMEOUT_MS` | 1200000 | Dispatcher; one whole Coder job, including loading the model |
 | `CODER_TURN_LIMIT` | 50 | Dispatcher; model turns in one Coder job |
+| `CODER_SETUP_TIMEOUT_MS` | 600000 | Dispatcher; the `setup` of one job, which does not count towards its run time |
+| `CODER_COMMAND_TIMEOUT_MS` | 300000 | Dispatcher; one command. A command also stops when the job's own time is up. |
+| `CODER_CONTAINER_MEMORY_MB` | 2048 | Dispatcher; memory of a container, including its `/tmp` |
+| `CODER_CONTAINER_CPUS` | 2 | Dispatcher; processors a container may use |
+| `CODER_CONTAINER_PIDS` | 512 | Dispatcher; processes and threads in a container |
 | `CODER_CHANGES_DAYS` | 7 | Dispatcher; how long the changes of a job are kept on disk |
 | `CODER_DIFF_PAGE_BYTES` | 32768 | Dispatcher; largest part of a diff returned in one call |
 | `AGENT_TOOL_OUTPUT_BYTES` | 16384 | Dispatcher; largest tool result returned to an agent (v2) |
@@ -159,7 +164,7 @@ A thinking model also spends `REVIEWER_OUTPUT_TOKENS` on its reasoning. With the
 To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker and to `agent_ids` in `DISPATCHER_WORKERS`. Then copy [the workspace example](../config/workspaces.example.json) to ignored `config/local/workspaces.json` and set `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env`.
 
 - Each `path` must be the root folder of a git repository with at least one commit. Register only training projects.
-- `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments. It is not used yet: Coder [cannot run commands](./plan-v2.md).
+- `agents` lists which agents may use the workspace. `image`, `setup`, and `commands` let Coder [run tests](#commands-and-tests).
 - An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files. The result lists untracked files, so you know what the agent could not see. Filters such as Git LFS are switched off in the copy, so the agent sees LFS pointers instead of the files.
 - What the agent reads is sent to the worker, and through its tunnel if you use one.
 - An agent keeps the worker for its whole run, so reviews wait in the queue. With the default of 60 seconds they can expire; raise `DISPATCHER_QUEUE_TIMEOUT_MS`.
@@ -167,7 +172,7 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 
 ### Coder
 
-`delegate_coder` carries out one small task in the copy. **It cannot run commands or tests, so treat every change as untested.** It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project.
+`delegate_coder` carries out one small task in the copy. It can only run tests if you [set up commands](#commands-and-tests); otherwise treat every change as untested. It has passed [one live run](./benchmark.md#coder-live-run-t037-t038) with a real model: a single-line fix in a small synthetic project, without commands. Running commands has not been tried with a real model yet.
 
 1. `delegate_coder` starts the job. `delegate_status` reports `changed_files` once it ends. A job that failed or was cancelled also keeps the work it had done.
 2. `delegate_changes` returns the changed files, warnings, and the diff. Look at every warning: it marks files that can run code, such as CI, IDE, and package-script files, and binary files that the diff cannot show. `ignored` lists new files that are left out because of `.gitignore`.
@@ -178,6 +183,38 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 - **Keep your IDE's approval on for `delegate_apply`.** The tool is marked as changing files, but the IDE decides whether to ask you. The dispatcher cannot tell whether a person agreed.
 - Changes stay in the data directory for 7 days, as plain text and also after a restart. They contain your code.
 - Files handled by a filter such as Git LFS cannot be changed, because filters are switched off: applying reports a conflict.
+
+### Commands and tests
+
+Coder can run the commands you name for a workspace, such as its tests. They run in a Docker container, never on your computer itself. You need Docker with Linux containers.
+
+```json
+"image": "node:24-bookworm",
+"setup": ["npm", "ci"],
+"commands": { "test": ["npm", "test"] }
+```
+
+1. Download the image yourself, for example with `docker pull node:24-bookworm`. The dispatcher never downloads images. The image must contain every program the commands need.
+2. Add `image` and `commands` to the workspace. Each command is a list of arguments, not a shell line. The model picks a name and cannot change or add arguments.
+3. Add `setup` if the commands need installed packages. It runs once per job, before the model's first turn, and is the only step **with network access**. It runs your project's code and its packages' install scripts.
+4. Restart the dispatcher, and restart both IDEs' adapters after an upgrade.
+
+`delegate_status` and `delegate_changes` list every run under `commands`. These come from Docker, not from the model:
+
+| Field | Meaning |
+|---|---|
+| `exit_code` | 0 normally means passed. `null` means the command did not run to its end. |
+| `problem` | `timed_out`, `out_of_memory`, or `not_run` (the container could not be started) |
+| `files_changed_since` | `true`: the final files differ from the files this command started with, so **the result says nothing about the diff you are reviewing** |
+
+If nothing can run, for example because Docker is stopped or `setup` failed, the job continues without commands and `commands_unavailable` gives the reason. An empty `commands` list means that the agent ran nothing.
+
+- A command sees only the copy, as `/workspace`. It has no network, no administrator rights, and none of the dispatcher's settings or tokens. Only `/workspace` and `/tmp` can be written to, and `/tmp` is emptied after each command. Install packages inside the project folder, for example in `.venv` for Python.
+- `setup` and `commands` run in Linux. If git checks out your files with Windows line endings, shell scripts such as `gradlew` can fail with "not found". Add `*.sh text eol=lf`, or the script's name, to `.gitattributes`.
+- Installing on a Windows folder is slow: 183 npm packages took 28 s, and 25 s with a warm download cache. Packages are therefore not cached between jobs.
+- A pass is strong evidence, not proof. The test itself can be changed by the model, so read the diff. A command could also change installed packages or other ignored files, which are not part of the diff. Run the tests again after applying.
+- There is no limit on the disk space a command can use, other than its time limit.
+- To stop the dispatcher, press Ctrl+C once and wait a few seconds: it stops containers and saves the work of running jobs. If it is killed instead, its next start removes what is left.
 
 ## Live release checklist (T017)
 

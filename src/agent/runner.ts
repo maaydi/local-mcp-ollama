@@ -2,6 +2,7 @@ import {
   JobError,
   type AgentResult,
   type AgentSubmission,
+  type SavedReport,
 } from "../contracts.js";
 import {
   coderRunTimeoutMs,
@@ -10,17 +11,21 @@ import {
   explorerTurnLimit,
 } from "../limits.js";
 import { recordFiles } from "./changes.js";
+import { prepareCommands, type JobCommands } from "./commands.js";
+import type { Containers } from "./container.js";
 import { runLoop, type LoopHooks } from "./loop.js";
 import type { PatchStore } from "./patches.js";
+import { createRunCommand } from "./tools/command.js";
 import { createCoderTools } from "./tools/edit.js";
 import { readTools } from "./tools/files.js";
+import type { AgentTool } from "./tools/tool.js";
 import type { createCopies } from "./workspace.js";
 import type { Workspace } from "./workspaces.js";
 
 export type AgentWork = AgentSubmission & { job_id: string };
 export interface RunHooks extends LoopHooks {
   /** Called when the job's changes are saved, before the run ends or fails. */
-  saved(changedFiles: number): void;
+  saved(report: SavedReport): void;
 }
 export interface AgentRunner {
   /** Throws if this agent may not use the workspace. */
@@ -29,14 +34,12 @@ export interface AgentRunner {
   changes: Pick<PatchStore, "read" | "apply">;
 }
 
-const settings = {
+const limits = {
   explorer: {
-    tools: () => readTools,
     turnLimit: explorerTurnLimit,
     timeoutMs: explorerRunTimeoutMs,
   },
   coder: {
-    tools: createCoderTools,
     turnLimit: coderTurnLimit,
     timeoutMs: coderRunTimeoutMs,
   },
@@ -49,6 +52,7 @@ export function createAgentRunner(
     "create" | "remove"
   >,
   patches: PatchStore,
+  containers: Containers,
   instructions: Record<AgentSubmission["agent_id"], string>,
 ): AgentRunner {
   function find({
@@ -70,28 +74,56 @@ export function createAgentRunner(
     console.error(JSON.stringify({ event, job_id }));
   }
 
+  function coderTools(
+    { commands }: Workspace,
+    session: JobCommands | undefined,
+    timeoutMs: number,
+  ): AgentTool[] {
+    const files = createCoderTools(session?.installed);
+    if (!session || session.unavailable) return files;
+    const deadline = performance.now() + timeoutMs;
+    const execute = (name: string) =>
+      session.execute(name, deadline - performance.now());
+    return [...files, createRunCommand(commands, execute)];
+  }
+
   return {
     changes: patches,
     admit: (submission) => void find(submission),
     async run(work, { saved, ...hooks }) {
-      const { path } = find(work);
+      const workspace = find(work);
+      const { path } = workspace;
+      const coding = work.agent_id === "coder";
       hooks.checkpoint();
       const copy = await copies.create(work.job_id, path);
       try {
         const { untracked } = copy;
-        const { tools, ...limits } = settings[work.agent_id];
-        const start =
-          work.agent_id === "coder" ? await recordFiles(path, copy) : undefined;
+        if (coding && workspace.setup) {
+          hooks.progress({ turns: 0, last_tool: "setup" });
+        }
+        const commands = coding
+          ? await prepareCommands(workspace, copy, containers, hooks.checkpoint)
+          : undefined;
+        // After setup, so that the patch holds only what the agent changed.
+        const start = coding ? await recordFiles(path, copy) : undefined;
         const save = async () => {
           if (start === undefined) return;
-          const { files } = await patches.save(work, path, copy, start);
-          saved(files.length);
+          const { files, ignored: _, ...report } = await patches.save(
+            work,
+            path,
+            copy,
+            start,
+            commands,
+          );
+          saved({ changed_files: files.length, ...report });
         };
+        const { turnLimit, timeoutMs } = limits[work.agent_id];
         const result = await runLoop({
           ...hooks,
-          ...limits,
+          turnLimit,
+          timeoutMs,
           root: copy.root,
-          tools: tools(),
+          tools: coding ? coderTools(workspace, commands, timeoutMs) : readTools,
           instructions: instructions[work.agent_id],
           request: JSON.stringify({
             task: work.task,

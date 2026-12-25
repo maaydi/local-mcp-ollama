@@ -160,12 +160,12 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 ### Phase 4 — Coder (commands and tests)
 
-- [ ] T039 Implement the container runner in `src/agent/container.ts`: no network, non-root, dropped capabilities, resource limits, and only the copy mounted. Kill the container on timeout, cancel, and dispatcher shutdown.
-- [ ] T040 Support an optional `setup` command per workspace, such as `npm ci`. Run it with network access **before** the model's first turn, so it only ever runs code that was already yours. Measure install time on Windows mounts and cache dependencies if it is too slow.
-- [ ] T041 Expose `run_command` for the workspace's named commands. Return the exit code and the start and end of long output.
-- [ ] T042 Record each command, exit code, and whether files changed afterwards, and report that in status and `delegate_changes`. A stale pass must not look current.
+- [x] T039 Implement the container runner in `src/agent/container.ts`: no network, non-root, dropped capabilities, resource limits, and only the copy mounted. Kill the container on timeout, cancel, and dispatcher shutdown. **Result:** the dispatcher stops cleanly on Ctrl+C, and a new start removes containers left by one that was killed. Images are never downloaded automatically. Links that a container makes cannot be read by Windows programs, and links to folders needed their own cleanup step.
+- [x] T040 Support an optional `setup` command per workspace, such as `npm ci`. Run it with network access **before** the model's first turn, so it only ever runs code that was already yours. Measure install time on Windows mounts and cache dependencies if it is too slow. **Result:** 183 packages took 28 s on the mount, 25 s with a warm download cache, and 3 s on the container's own disk. The mount is the cost, so a download cache was not added. Keeping packages in a Docker volume would help, if 28 s per job turns out to matter. If setup fails, the job continues without commands and reports why.
+- [x] T041 Expose `run_command` for the workspace's named commands. Return the exit code and the start and end of long output.
+- [x] T042 Record each command, exit code, and whether files changed afterwards, and report that in status and `delegate_changes`. A stale pass must not look current. **Result:** the dispatcher records the files as a git tree before each command and compares it with the final tree. A command that changes files itself also counts as out of date. Coder cannot edit what setup installed, because such a change would affect tests without being in the diff; a command still could.
 
-**Milestone C:** the Coder fixes a failing test, reruns it, and the reported pass matches a manual run after applying.
+**Milestone C:** the Coder fixes a failing test, reruns it, and the reported pass matches a manual run after applying. **Not reached yet:** an automated test does exactly this with a real container, but with a scripted model. It still needs a live run with a real model from an IDE.
 
 ### Phase 5 — Release
 

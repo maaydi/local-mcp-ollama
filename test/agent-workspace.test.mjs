@@ -133,3 +133,17 @@ test("the workspace file is strict and accepts only repository roots", async (t)
   await assert.rejects(load({ ...valid, path: join(repo, "sub") }), /root folder of a git repository/);
   await assert.rejects(load({ ...valid, path: directory }), /root folder of a git repository/);
 });
+
+test("commands need an image to be runnable, and setup cannot be set without one", async (t) => {
+  const { directory, repo } = fixture(t);
+  const file = join(directory, "workspaces.json");
+  const load = (more) => {
+    writeFileSync(file, JSON.stringify({ workspaces: [{ id: "demo", path: repo, agents: ["coder"], ...more }] }));
+    return loadWorkspaces(file);
+  };
+  const image = "registry.example.invalid:5000/team/node:24-bookworm@sha256:abc";
+  assert.equal((await load({ image, setup: ["npm", "ci"] })).get("demo").image, image);
+  await assert.rejects(load({ setup: ["npm", "ci"] }), /setup needs an image/);
+  await assert.rejects(load({ image, setup: "npm ci" }), /setup/);
+  for (const bad of ["--privileged", "node 24", ""]) await assert.rejects(load({ image: bad }), /image/);
+});

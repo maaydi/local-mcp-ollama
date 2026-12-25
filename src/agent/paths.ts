@@ -74,7 +74,12 @@ export async function resolveForWriting(root: string, path: string) {
       // Unlike realpath, this also finds a link whose target is missing.
       await lstat(join(root, ...segments.slice(0, existing)));
       break;
-    } catch {
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      // Windows cannot read a link made in a container, but it does exist.
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new ToolError("Part of this path cannot be accessed.");
+      }
       existing--;
     }
   }

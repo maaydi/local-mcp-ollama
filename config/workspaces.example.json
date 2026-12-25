@@ -4,6 +4,8 @@
       "id": "my-training-project",
       "path": "C:\\path\\to\\my-training-project",
       "agents": ["explorer", "coder"],
+      "image": "node:24-bookworm",
+      "setup": ["npm", "ci"],
       "commands": {
         "test": ["npm", "test"],
         "type-check": ["npm", "run", "type-check"]

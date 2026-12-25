@@ -232,6 +232,22 @@ const progress = z.strictObject({
 });
 export type AgentProgress = z.infer<typeof progress>;
 
+const commandRun = z.strictObject({
+  name: hostId,
+  /** Null if the command did not run to its end. */
+  exit_code: z.number().int().nullable(),
+  problem: z.enum(["not_run", "timed_out", "out_of_memory"]).optional(),
+  /** The job's final files differ from the files this command started with. */
+  files_changed_since: z.boolean(),
+});
+export type CommandRun = z.infer<typeof commandRun>;
+/** What the dispatcher itself saw. Without both fields, the workspace has no commands. */
+const commandReport = z.strictObject({
+  commands: z.array(commandRun).optional(),
+  commands_unavailable: z.string().optional(),
+});
+export type CommandReport = z.infer<typeof commandReport>;
+
 // workspace and progress are only set for agents that use a workspace.
 const dispatcherFields = {
   ...dispatcherJobFields,
@@ -240,6 +256,7 @@ const dispatcherFields = {
   progress: progress.optional(),
   /** Set once a Coder job has saved its changes, also if the job then failed. */
   changed_files: z.number().int().min(0).optional(),
+  ...commandReport.shape,
 };
 const dispatcherOptionalExecutionFields = {
   ...dispatcherFields,
@@ -269,6 +286,8 @@ export const dispatcherJobStatus = z.discriminatedUnion("state", [
   }),
   z.strictObject({ ...dispatcherOptionalExecutionFields, ...cancelledFields }),
 ]);
+/** What a Coder job reports when its changes are saved. */
+export type SavedReport = CommandReport & { changed_files: number };
 export type DispatcherJobStatus = z.infer<typeof dispatcherJobStatus>;
 export const dispatcherSubmission = z.strictObject({
   job_id: jobId,
@@ -296,6 +315,7 @@ export const changes = z.strictObject({
   files: z.array(changedFile),
   /** New files left out of the patch because the project's git settings ignore them. */
   ignored: z.strictObject({ files: z.array(z.string()), total: z.number().int() }),
+  ...commandReport.shape,
 });
 export type Changes = z.infer<typeof changes>;
 export const jobChanges = changes.extend({
