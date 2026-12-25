@@ -4,7 +4,7 @@ VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatche
 
 ## Local development
 
-Use Node.js 24 LTS, npm, Git 2.41 or later, and OpenSSL for the HTTPS integration test. The test uses OpenSSL on `PATH`, Git for Windows' bundled OpenSSL in its default location, or the executable specified by `OPENSSL_BIN`. From the project root:
+Use Node.js 22 or newer, npm, Git 2.41 or later, and OpenSSL for the HTTPS integration test. The test uses OpenSSL on `PATH`, Git for Windows' bundled OpenSSL in its default location, or the executable specified by `OPENSSL_BIN`. From the project root:
 
 ```powershell
 npm ci
@@ -220,12 +220,12 @@ To enable an agent, add `explorer` or `coder` to `WORKER_AGENTS` on the worker a
 Coder can run the commands you name for a workspace, such as its tests. They run in a Docker container, never on your computer itself. You need Docker with Linux containers.
 
 ```json
-"image": "node:24-bookworm",
+"image": "node:22-bookworm",
 "setup": ["npm", "ci"],
 "commands": { "test": ["npm", "test"] }
 ```
 
-1. Download the image yourself, for example with `docker pull node:24-bookworm`. The dispatcher never downloads images. The image must contain every program the commands need.
+1. Download the image yourself, for example with `docker pull node:22-bookworm`. The dispatcher never downloads images. The image must contain every program the commands need.
 2. Add `image` and `commands` to the workspace. Each command is a list of arguments, not a shell line. The model picks a name and cannot change or add arguments.
 3. Add `setup` if the commands need installed packages. It runs once per job, before the model's first turn, and is the only step **with network access**. It runs your project's code and its packages' install scripts.
 4. Restart the dispatcher, and restart both IDEs' adapters after an upgrade.

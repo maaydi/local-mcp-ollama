@@ -119,7 +119,7 @@ This is the biggest risk, so it comes first. Everything after it depends on a mo
 | `mimo-v2.6:9b` (fallback) | 6.6–8.7 GB | More than 20 GB, or a single card |
 
 ```powershell
-# On B, from a copy of this repository. Needs Node.js 24, no npm install.
+# On B, from a copy of this repository. Needs Node.js 22 or newer, no npm install.
 node scripts/model-trial.mjs --model qwen3.8:27b --ctx 32768 --think low --out trial-qwen-32k-low.json
 ```
 

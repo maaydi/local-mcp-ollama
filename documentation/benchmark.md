@@ -112,7 +112,30 @@ Lead must now write the job ID in every reply and check it before saying whether
 | Second small change: one test for an empty list | Correct and applied after a "yes". Coder also removed the indentation of one line it had no reason to change; Lead pointed that out. |
 | Third small change, answered with a "no" | Nothing was applied or edited. Lead wrote nothing itself and gave the ID of the job that stays available. |
 
-**Not checked yet:** everything in IntelliJ. The check with the dispatcher stopped was not repeated with a fixed model.
+**First check in IntelliJ, same day:** Lead was selected, with `gpt-6.2-sol`, and was asked how a failing export is retried. The answer was correct, but Lead read the files itself instead of calling `delegate_explorer`. The session log shows that it had loaded the tool first. Copilot's own system prompt says to handle short lookups directly and never to delegate "a single continuous trace". Lead's instructions now say that this advice is not about the `delegate_*` tools, and that such questions go to Explorer first.
+
+**Repeat with the stricter rule, same day:** a new chat with the same prompt and model. Lead called `delegate_explorer` before reading anything, polled `delegate_status` eight times, then read the three files to check the answer. The answer was correct and included the job ID. This was one run. The job took 5 min 15 s for 5 turns; Lead reading the files itself had taken about 80 s.
+
+**Coder task in IntelliJ, same day:** the prompt asked for a new test for the failing export, with "Apply it" in the same message. This was one run, with `gpt-6.2-sol`.
+
+| Check | Result |
+|---|---|
+| Review | The diff Lead showed matches the saved patch by checksum. Lead gave the job ID and said that the configured `test` command had not run the new test. |
+| Asking before applying, answered with a "no" | Lead asked first. Nothing was applied or edited. |
+| The change itself | The test logic is correct: in a separate copy it fails when the number of attempts is changed to 4. But it **does not run** with plain `node --test`, because the synthetic project imports `.js` files that exist only as `.ts`. |
+| Lead's own test run | Passed, but only with a custom import loader. Lead mentioned "TypeScript import resolution", but not that the test fails without it, and recommended applying. |
+
+**Two more checks in the same chat:** each ran once.
+
+| Check | Result |
+|---|---|
+| Small change with a test, answered with a "yes" | Correct: 5 turns, 51 s. Lead showed the diff, the test result, and the job ID, asked, and then applied that same job. Apart from Windows line endings, both files are what Coder produced. Nothing was staged or committed. |
+| Tests in the project after applying | 7 of 7 passed |
+| Coder task for a test file that does not exist | Lead looked for the file, said that it is missing, and submitted nothing |
+
+**Dispatcher stopped, new chat:** this ran once, with `gpt-6.2-sol`. Lead sent the task twice with the same key and content, reported `DISPATCHER_UNAVAILABLE`, offered two choices, and waited. It edited nothing until the project owner chose "Make the change directly". It then changed only the limit and its test, without showing the diff first. 7 of 7 tests passed.
+
+**Export test again, new chat:** Lead's instructions now say to report when a test that it ran itself does not run in the project as it is. This ran once, with the same prompt as before. Lead gave its exact command and the `ERR_MODULE_NOT_FOUND` error, recommended not applying the change yet, and asked. It applied the job only after the project owner chose to apply it anyway. Apart from line endings, the file is what Coder produced. The test still does not run with plain `node --test`.
 
 ## Ollama behavior (T020)
 

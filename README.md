@@ -1,6 +1,6 @@
 # Local MCP Ollama
 
-[![Node.js >=24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0.2-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Fastify](https://img.shields.io/badge/Fastify-5.12.9-000000?logo=fastify&logoColor=white)](https://fastify.dev/)
 [![MCP](https://img.shields.io/badge/MCP-Server%20SDK-4A5568)](https://modelcontextprotocol.io/)
@@ -63,7 +63,7 @@ test/                       Node test suite
 
 ## Prerequisites
 
-- Node.js 24 or newer
+- Node.js 22 or newer
 - npm
 - Ollama with a locally installed model
 - A private LAN or VPN for dispatcher-to-worker traffic

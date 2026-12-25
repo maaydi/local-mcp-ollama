@@ -12,7 +12,7 @@ Keep **Lead** selected in VS Code. Its `delegate_reviewer` MCP tool submits a re
 
 | Area | Decision |
 |---|---|
-| Runtime and language | Node.js 24 LTS, TypeScript, npm, one package with `adapter`, `worker`, and `dispatcher` entry points. |
+| Runtime and language | Node.js 22 or newer, TypeScript, npm, one package with `adapter`, `worker`, and `dispatcher` entry points. |
 | Dependencies | [MCP TypeScript SDK v2](https://ts.sdk.modelcontextprotocol.io/v2/) (`@modelcontextprotocol/server`) over stdio; Fastify for the internal APIs; Zod for shared schemas; built-in `fetch` for Ollama. |
 | Network | IDE launches the adapter locally. The dispatcher binds to authenticated loopback. The worker serves authenticated HTTPS on a private LAN or VPN interface and calls its Ollama over loopback. |
 | State and limits | In-memory jobs and idempotency records, one active run per physical worker, no automatic fallback to the parent or another agent. Full MVP targets: 10 queued jobs, 60 s queue deadline, 180 s inference deadline, 100 terminal records or 30 minutes of retention. |

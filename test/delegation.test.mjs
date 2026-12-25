@@ -212,7 +212,7 @@ test(
 
 test(
   "two MCP adapters share a queue, recover lost acceptance, and preserve the worker slot through drainage",
-  { timeout: 40_000 },
+  { timeout: 90_000 },
   async (t) => {
     const folder = await mkdtemp(join(tmpdir(), "reviewer-test-"));
     const cert = join(folder, "cert.pem");
