@@ -4,7 +4,7 @@ VS Code and IntelliJ launch their own MCP stdio adapters and share one dispatche
 
 ## Local development
 
-Use Node.js 24 LTS, npm, and OpenSSL for the HTTPS integration test. The test uses OpenSSL on `PATH`, Git for Windows' bundled OpenSSL in its default location, or the executable specified by `OPENSSL_BIN`. From the project root:
+Use Node.js 24 LTS, npm, Git 2.41 or later, and OpenSSL for the HTTPS integration test. The test uses OpenSSL on `PATH`, Git for Windows' bundled OpenSSL in its default location, or the executable specified by `OPENSSL_BIN`. From the project root:
 
 ```powershell
 npm ci
@@ -153,7 +153,7 @@ To enable it, add `explorer` to `WORKER_AGENTS` on the worker and to `agent_ids`
 
 - Each `path` must be the root folder of a git repository with at least one commit. Register only training projects.
 - `agents` lists which agents may use the workspace. `commands` names the only commands a Coder may run, each as a list of arguments.
-- An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files. The result lists untracked files, so you know what the agent could not see.
+- An agent works in a separate copy under `%LOCALAPPDATA%\local-mcp-ollama`, or in `DISPATCHER_DATA_DIR`. The copy includes uncommitted changes to tracked files, but not untracked or ignored files. The result lists untracked files, so you know what the agent could not see. Filters such as Git LFS are switched off in the copy, so the agent sees LFS pointers instead of the files.
 - What the agent reads is sent to the worker, and through its tunnel if you use one.
 - Explorer keeps the worker for its whole run, so reviews wait in the queue. With the default of 60 seconds they can expire; raise `DISPATCHER_QUEUE_TIMEOUT_MS`.
 - `stopped_by` in a result means the run reached a limit and the answer may be incomplete. Limits are checked between steps, so a run can exceed its time limit by one model turn.

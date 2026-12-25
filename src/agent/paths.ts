@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 
 /** An error whose message is safe and useful to return to the model. */
@@ -60,4 +60,29 @@ export async function resolveInside(root: string, path: string) {
     throw new ToolError("Git's internal files are not available.");
   }
   return { absolute, path: actual.join("/") };
+}
+
+/**
+ * Resolves a model-supplied path that may not exist yet. The part that does exist
+ * goes through resolveInside, so a link cannot lead a new file out of root.
+ */
+export async function resolveForWriting(root: string, path: string) {
+  const segments = segmentsOf(path);
+  let existing = segments.length;
+  while (existing > 0) {
+    try {
+      // Unlike realpath, this also finds a link whose target is missing.
+      await lstat(join(root, ...segments.slice(0, existing)));
+      break;
+    } catch {
+      existing--;
+    }
+  }
+  const parent = await resolveInside(root, segments.slice(0, existing).join("/"));
+  const added = segments.slice(existing);
+  return {
+    absolute: join(parent.absolute, ...added),
+    path: [parent.path, ...added].filter(Boolean).join("/"),
+    exists: added.length === 0,
+  };
 }

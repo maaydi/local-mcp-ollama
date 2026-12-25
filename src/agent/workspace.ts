@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { JobError, jobId } from "../contracts.js";
-import { git } from "./git.js";
+import { git, gitWith, withoutFilters } from "./git.js";
 
 const untrackedLimit = 50;
 const manifest = z.strictObject({
@@ -82,7 +82,15 @@ export async function createCopies(
         const snapshot = (await git(repository, "stash", "create")).trim();
         const base =
           snapshot || (await git(repository, "rev-parse", "HEAD")).trim();
-        await git(repository, "worktree", "add", "--detach", rootOf(id), base);
+        await gitWith(
+          await withoutFilters(repository),
+          repository,
+          "worktree",
+          "add",
+          "--detach",
+          rootOf(id),
+          base,
+        );
         const others = (
           await git(
             repository,

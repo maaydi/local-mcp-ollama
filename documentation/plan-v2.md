@@ -151,9 +151,9 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 ### Phase 3 — Coder (edits)
 
-- [ ] T035 Implement `edit_file`, `write_file`, and `delete_file`. Preserve line endings and encoding, and require a file to be read before it is edited.
-- [ ] T036 Build the diff in `src/agent/changes.ts` with a temporary index and explicit git paths, so nothing in the copy can redirect git. Reject symlinks and submodules. Flag changes to CI, IDE, and package-script files. Save the patch before removing the copy.
-- [ ] T037 Expose `delegate_coder` and `delegate_changes`, and write `config/agents/coder.md`. Page large diffs.
+- [x] T035 Implement `edit_file`, `write_file`, and `delete_file`. Preserve line endings and encoding, and require a file to be read before it is edited. **Result:** a file that is not UTF-8 cannot be edited, because saving it could damage it. `delete_file` does not require reading first, so that binary files can be removed.
+- [ ] T036 Build the diff in `src/agent/changes.ts` with a temporary index and explicit git paths, so nothing in the copy can redirect git. Reject symlinks and submodules. Flag changes to CI, IDE, and package-script files. Save the patch before removing the copy. **Result:** the copy is recorded before the agent starts and compared with itself afterwards, so only the agent's changes are in the patch. Filter programs such as Git LFS are switched off in copies, because a filter can be a script that the agent has changed. New files that `.gitignore` excludes are reported, not saved. The code is ready and tested, but no job uses it until T037.
+- [ ] T037 Expose `delegate_coder` and `delegate_changes`, and write `config/agents/coder.md`. Page large diffs. In the runner, call `recordFiles` before the first turn and `saveChanges` before removing the copy, also when the run fails. Delete unapplied patches after 7 days.
 - [ ] T038 Expose `delegate_apply`: check first, then apply everything or return `CHANGES_CONFLICT` with nothing changed. Refuse a second apply. Mark the tool as modifying files so IDEs can ask for approval.
 
 **Milestone B:** Lead delegates a small fix, you review the diff, and applying it changes only the listed files.

@@ -146,7 +146,13 @@ export async function runLoop({
     lastTool = tool.name;
     report();
     try {
-      return await tool.run(root, call.arguments);
+      const result = await tool.run(root, call.arguments);
+      if (tool.modifies) {
+        // Reading a file again is now useful. Repeating this same change is not.
+        seen.clear();
+        seen.set(key, count);
+      }
+      return result;
     } catch (error) {
       // Other errors can contain paths outside the copy.
       return error instanceof ToolError

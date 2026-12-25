@@ -8,7 +8,7 @@ const maxFileBytes = 5 * 1024 * 1024;
 const maxWalkedFiles = 50_000;
 const skipped = new Set([".git", "node_modules"]);
 
-const path = z.string().describe("Path relative to the project root");
+export const path = z.string().describe("Path relative to the project root");
 const folder = path.default(".");
 // Small models often send numbers as text.
 const offset = z.coerce
@@ -67,39 +67,45 @@ export const listFiles = defineTool(
   },
 );
 
-export const readFileTool = defineTool(
-  "read_file",
-  "Read a text file. Each line starts with its line number and a tab, which are not part of the file.",
-  z.object({
-    path,
-    offset: offset.describe("First line to return, counted from 1"),
-    limit: z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(1000)
-      .default(400)
-      .describe("Most lines to return"),
-  }),
-  async (root, args) => {
-    const file = await resolveInside(root, args.path);
-    const info = await stat(file.absolute);
-    if (!info.isFile()) {
-      throw new ToolError(`${file.path || "."} is a folder. Use list_files.`);
-    }
-    if (info.size > maxFileBytes) {
-      throw new ToolError(`${file.path} is too large to read. Use search.`);
-    }
-    const lines = await readLines(file.absolute);
-    if (!lines) throw new ToolError(`${file.path} is a binary file.`);
-    if (lines.length === 0) return "The file is empty.";
-    return page(
-      lines.map((line, index) => `${index + 1}\t${clip(line, 2000)}`),
-      args.offset,
-      args.limit,
-    );
-  },
-);
+/** onRead receives the path of each file the model has read. */
+export const createReadFile = (onRead: (path: string) => void = () => {}) =>
+  defineTool(
+    "read_file",
+    "Read a text file. Each line starts with its line number and a tab, which are not part of the file.",
+    z.object({
+      path,
+      offset: offset.describe("First line to return, counted from 1"),
+      limit: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .default(400)
+        .describe("Most lines to return"),
+    }),
+    async (root, args) => {
+      const file = await resolveInside(root, args.path);
+      const info = await stat(file.absolute);
+      if (!info.isFile()) {
+        throw new ToolError(`${file.path || "."} is a folder. Use list_files.`);
+      }
+      if (info.size > maxFileBytes) {
+        throw new ToolError(`${file.path} is too large to read. Use search.`);
+      }
+      const lines = await readLines(file.absolute);
+      if (!lines) throw new ToolError(`${file.path} is a binary file.`);
+      const text =
+        lines.length === 0
+          ? "The file is empty."
+          : page(
+              lines.map((line, index) => `${index + 1}\t${clip(line, 2000)}`),
+              args.offset,
+              args.limit,
+            );
+      onRead(file.path);
+      return text;
+    },
+  );
 
 export const search = defineTool(
   "search",
@@ -150,4 +156,4 @@ export const search = defineTool(
   },
 );
 
-export const readTools = [listFiles, readFileTool, search];
+export const readTools = [listFiles, createReadFile(), search];

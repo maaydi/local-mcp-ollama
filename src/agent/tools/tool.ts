@@ -6,6 +6,8 @@ export interface AgentTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** The tool changes files, so earlier results may be out of date after it. */
+  modifies?: boolean;
   /** Validates the model's arguments, then runs the tool inside root. */
   run(root: string, args: unknown): Promise<string>;
 }
