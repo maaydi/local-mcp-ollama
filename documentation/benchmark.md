@@ -81,6 +81,36 @@ Copilot noticed the problem and did not apply the patch. It then moved the test 
 
 **Limits of this result:** one small change with one short test file, no `setup` step, and one IDE. Coder ran the test once, after its edit, so it did not see the failure itself. A real model that reads a failing test and corrects its own edit has not been shown yet.
 
+## Lead instructions, live check in VS Code (T047)
+
+**2026-12-25**, with **Lead** selected in VS Code, manual permissions, and the same synthetic project. None of the three prompts named an agent or a tool. Each check ran once.
+
+| Check | Result |
+|---|---|
+| Question about the code | Lead chose `delegate_explorer`, then checked the references itself. The answer and all three line references were correct. |
+| Small change, with "apply it" in the same prompt | Lead looked at the test file and git state first, then chose `delegate_coder` |
+| Review | The diff Lead showed matches the saved patch. It reported the `test` run correctly: exit code 0, no files changed afterwards. |
+| Asking before applying | Lead did not apply the change. It explained why and asked. The project was unchanged. |
+| The change itself | Correct, in two files. In a separate copy, the patch applied cleanly and 3 of 3 tests passed. |
+| Coder task with the dispatcher stopped | Lead sent the task twice with the same key, as instructed. It then reported `DISPATCHER_UNAVAILABLE`, offered three choices, and waited. Nothing was edited. |
+
+**Problem found:** in the same reply, Lead said that the earlier job had never run and that its diff and test result were made up. That was wrong: the saved patch and the recorded test run exist. The model was set to **Auto**. For the first two prompts, Copilot had one model draft the answer and another criticize it. The session log keeps the delegate calls of that draft apart from the chat messages, so Lead most likely no longer saw them. Its reply did not contain the job ID either.
+
+Lead must now write the job ID in every reply and check it before saying whether a job ran. The setup steps advise a fixed model.
+
+**Repeat with both changes, same day:** a new chat with `gpt-6.2-sol` instead of Auto, and the same prompt for the small change. This was one run.
+
+| Check | Result |
+|---|---|
+| Coding task | Correct: 6 turns, about 1 min. Two files changed, and `test` ended with exit code 0 on the final files. |
+| Review | Lead showed the diff, the test result, and the job ID, then asked before applying |
+| After a "yes" | Lead applied that same job. By checksum, both files are what Coder produced. Nothing was staged or committed. |
+| IDE approval | VS Code also asked before each delegate call, including `delegate_apply` |
+| Tests in the project after applying | 5 of 5 passed |
+| Coder task for a test file that does not exist | Lead looked for the file, said that it is missing, named the only tracked test, and submitted nothing |
+
+**Not checked yet:** what Lead does after a "no", and when asked about an earlier job. Nothing has been checked in IntelliJ.
+
 ## Ollama behavior (T020)
 
 **2026-12-25, same host and version**, with synthetic prompts through the tunnel. Each check ran once.

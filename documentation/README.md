@@ -102,6 +102,7 @@ Copy-Item .github\agents\lead.agent.md "$HOME\.copilot\agents\"
 
 Then select **Lead** in the agent list of a new chat. Copy the file again after each update.
 
+- Choose a fixed model in the chat, not **Auto**. In one check, Auto combined several models and left the delegate calls out of the chat history. In its next reply, Lead [wrongly said that the job had never run](./benchmark.md#lead-instructions-live-check-in-vs-code-t047).
 - If IntelliJ does not offer custom agents, paste the text below the second `---` into `.github\copilot-instructions.md` of the training project. It then applies to every chat in that project. Avoid the global instructions file, because that also applies to client projects.
 - These are instructions, not a guarantee: a model can ignore them. Keep the IDE's approval on for `delegate_apply`.
 - For a stricter Lead, take away its editing tools. In IntelliJ, use **Configure Tools...**. In VS Code, add `tools: ["read", "search", "<server name>/*"]` above the second `---`, with the name this MCP server has in your configuration. Lead then cannot edit files or run commands, so you run the tests yourself. This has not been tried yet.
