@@ -73,6 +73,24 @@ export async function createCopies(
   }
   const rootOf = (id: string) => join(directory, id);
   const manifestOf = (id: string) => join(directory, `${id}.json`);
+  const lastSnapshots = new Map<string, Promise<unknown>>();
+
+  /**
+   * Returns a commit with the current state of all tracked files. Takes one snapshot of
+   * a repository at a time, because git fails if another process has locked the index.
+   */
+  function takeSnapshot(repository: string) {
+    const previous = lastSnapshots.get(repository) ?? Promise.resolve();
+    const result = previous.then(async () => {
+      // Without this, stash fails if a file was saved again with the same content.
+      await git(repository, "update-index", "-q", "--refresh");
+      // Records uncommitted changes to tracked files without touching them or the stash list.
+      const snapshot = (await git(repository, "stash", "create")).trim();
+      return snapshot || (await git(repository, "rev-parse", "HEAD")).trim();
+    });
+    lastSnapshots.set(repository, result.catch(() => {}));
+    return result;
+  }
 
   async function discard(id: string, repository: string) {
     // Delete the files first. Git then only has to drop its own record, and a
@@ -96,12 +114,7 @@ export async function createCopies(
         { flag: "wx" },
       );
       try {
-        // Without this, stash fails if a file was saved again with the same content.
-        await git(repository, "update-index", "-q", "--refresh");
-        // Records uncommitted changes to tracked files without touching them or the stash list.
-        const snapshot = (await git(repository, "stash", "create")).trim();
-        const base =
-          snapshot || (await git(repository, "rev-parse", "HEAD")).trim();
+        const base = await takeSnapshot(repository);
         await gitWith(
           await withoutFilters(repository),
           repository,

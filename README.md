@@ -293,7 +293,7 @@ Run the complete test suite, including the build:
 npm test
 ```
 
-The suite uses Node's built-in test runner and includes adapter, dispatcher, scheduler, delegation, limits, and fake-Ollama model-trial tests. It does not verify live IDE behavior or GPU placement.
+The suite uses Node's built-in test runner and includes adapter, dispatcher, scheduler, delegation, agent, limits, and fake-Ollama model-trial tests. It does not verify live IDE behavior or GPU placement.
 
 Run a model trial against an Ollama host:
 

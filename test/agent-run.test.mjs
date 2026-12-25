@@ -511,3 +511,49 @@ test("stopping the dispatcher stops a running command and keeps the changes", { 
   const record = JSON.parse(readFileSync(join(directory, "data", "changes", `${job_id}.json`), "utf8"));
   assert.deepEqual(record.files, [{ path: "new.ts", change: "added" }]);
 });
+
+test("cancelling a job stops its setup or its command, and the worker takes the next job", { timeout: 60_000 }, async (t) => {
+  const started = { setup: Promise.withResolvers(), test: Promise.withResolvers() };
+  const stopped = [];
+  let holdSetup = true;
+  const containers = {
+    unavailable: async () => undefined,
+    run({ command: [name], signal }) {
+      if (name === "setup" && !holdSetup) return Promise.resolve({ exit_code: 0, output: "", seconds: 0 });
+      started[name].resolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => { stopped.push(name); reject(signal.reason); });
+      });
+    },
+  };
+  const { directory, git, before, chats, ask } = await stack(t, [
+    () => tool("write_file", { path: "new.ts", content: "export {};\n" }),
+    () => tool("run_command", { name: "test" }),
+  ], { containers, image: "example", setup: ["setup"], commands: { test: ["test"] } });
+  const cancel = async (key, stage) => {
+    const { job_id } = await ask("delegate_coder", { request_key: key, task: "Add a file.", workspace: "project" });
+    await started[stage].promise;
+    const { progress } = await ask("delegate_status", { job_id });
+    assert.equal((await ask("delegate_cancel", { job_id })).state, "cancel_requested");
+    const status = await ask("delegate_status", { job_id, wait_ms: 30_000 });
+    assert.equal(status.state, "cancelled", JSON.stringify(status));
+    assert.deepEqual(readdirSync(join(directory, "data", "copies")), []);
+    return { ...status, progress };
+  };
+
+  const inSetup = await cancel("one", "setup");
+  assert.deepEqual(inSetup.progress, { turns: 0, last_tool: "setup" });
+  assert.equal("changed_files" in inSetup, false);
+  assert.equal((await ask("delegate_changes", { job_id: inSetup.job_id })).code, "NOT_FOUND_OR_EXPIRED");
+  assert.equal(chats.length, 0);
+
+  holdSetup = false;
+  const inCommand = await cancel("two", "test");
+  assert.deepEqual(inCommand.progress, { turns: 2, last_tool: "run_command" });
+  assert.equal(inCommand.changed_files, 1);
+  // A command that was stopped has no result, so nothing may look tested.
+  assert.deepEqual(inCommand.commands, []);
+  assert.equal(chats.length, 2);
+  assert.deepEqual(stopped, ["setup", "test"]);
+  assert.equal(git("status", "--porcelain"), before);
+});

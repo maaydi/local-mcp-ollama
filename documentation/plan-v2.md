@@ -169,7 +169,7 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 ### Phase 5 — Release
 
-- [ ] T043 Add tests with a scripted fake model for the full loop, limits, tool budget, cancellation at each stage, conflicts, and dispatcher restart.
+- [x] T043 Add tests with a scripted fake model for the full loop, limits, tool budget, cancellation at each stage, conflicts, and dispatcher restart. **Result:** [these tests](../test/agent-loop.test.mjs) run the adapter, dispatcher, and HTTPS workers as separate programs. They found a bug: when two workers started jobs in one workspace at the same moment, a job could fail with `WORKSPACE_UNAVAILABLE`, because both needed git's index lock. The dispatcher now takes one snapshot of a repository at a time. Another program that holds that lock at that moment, such as an IDE, can still cause this error. The restart test stops the dispatcher during a model turn, without a running container; removing a stopped dispatcher's containers has its own test.
 - [ ] T044 Add hostile tests: path escapes, links to outside files, a tampered `.git`, commands attempting network or host access, and repository text that tells the model to ignore its instructions. Confirm the logs contain no code or prompts.
 - [ ] T045 Run ten real tasks from both IDEs. Record success rate, time, turns, and how many diffs you accepted without changes.
 - [ ] T046 Update the README, architecture, and specification, including setup of Docker images and workspaces.

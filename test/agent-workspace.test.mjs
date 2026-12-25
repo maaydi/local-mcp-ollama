@@ -64,6 +64,15 @@ test("a file that was saved again without changes does not prevent a copy", asyn
   assert.equal(readFileSync(join(copy.root, ".gitignore"), "utf8"), "edited\n");
 });
 
+test("jobs that start at the same time in one workspace each get a copy", async (t) => {
+  const { repo, git, data } = fixture(t);
+  const copies = await createCopies(data, [repo]);
+  writeFileSync(join(repo, "app.txt"), "edited\n");
+  const made = await Promise.all(Array.from({ length: 8 }, () => copies.create(randomUUID(), repo)));
+  for (const { root } of made) assert.equal(readFileSync(join(root, "app.txt"), "utf8"), "edited\n");
+  assert.equal(git("worktree", "list").split("\n").length, 9);
+});
+
 test("removing a copy does not follow a link out of it", async (t) => {
   const { directory, repo, data } = fixture(t);
   const outside = join(directory, "outside");
