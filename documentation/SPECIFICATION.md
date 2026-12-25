@@ -13,7 +13,9 @@
 | REQ-05 | Report failures, deadlines, cancellation and uncertain outcomes explicitly. Do not silently duplicate a dispatch or claim a result was produced or inference stopped when that is not known. |
 | REQ-06 | Worker endpoints require authentication; delegated Ollama runs local-only. Logs must not contain prompts, results, source excerpts, or secrets. |
 
-**Out of scope:** Attaching to a live VS Code agent session, importing IDE tools or hooks, replacing native subagents, sharing chat history, changing the parent model provider, repository sync, autonomous code edits or test execution, arbitrary tools, multiple workstation tenants, durable jobs, GPU pooling across PCs, and per-token streaming to the IDE.
+REQ-04 applies to Reviewer. Explorer and Coder work under REQ-07 to REQ-14 in the [v2 plan](./plan-v2.md#requirements): they reach only an isolated copy of a registered project, and the user's files change only through `delegate_apply`.
+
+**Out of scope for v1:** Attaching to a live VS Code agent session, importing IDE tools or hooks, replacing native subagents, sharing chat history, changing the parent model provider, repository sync, autonomous code edits or test execution, arbitrary tools, multiple workstation tenants, durable jobs, GPU pooling across PCs, and per-token streaming to the IDE.
 
 ## MCP tool contracts
 
@@ -38,11 +40,12 @@ The launch profile is operator configuration, not an MCP input. It defines the p
 
 | Caller and service | Method and path | Contract |
 |---|---|---|
-| Adapter to dispatcher, authenticated loopback | `POST /v1/jobs`, `GET /v1/jobs/{job_id}`, `POST /v1/jobs/{job_id}/cancel`, `GET /v1/workers` | Mirrors the MCP operations. The trusted adapter supplies the configured profile identifier and, on submission, the tool's fixed agent ID. The dispatcher validates both. Submit returns HTTP `202` for a new job or `200` for an idempotent replay. |
+| Adapter to dispatcher, authenticated loopback | `POST /v1/jobs`, `GET /v1/jobs/{job_id}`, `POST /v1/jobs/{job_id}/cancel`, `GET /v1/jobs/{job_id}/changes`, `POST /v1/jobs/{job_id}/apply`, `GET /v1/workers` | Mirrors the MCP operations. The trusted adapter supplies the configured profile identifier and, on submission, the tool's fixed agent ID. The dispatcher validates both. Submit returns HTTP `202` for a new job or `200` for an idempotent replay. |
 | Dispatcher to worker, authenticated private HTTPS | `GET /v1/status` | Readiness, physical host ID, worker instance ID, supported agent/model bindings, and slot usage. An idle worker can report `warm` when its configured model is resident. Reject workers whose reported host ID or binding does not match the inventory. |
 | Dispatcher to worker, authenticated private HTTPS | `POST /v1/jobs` | `RunRequest`: dispatcher job ID, agent ID, explicit text/context, pinned model profile, and run time budget. Reject unconfigured agent/model bindings. Reserve the worker slot atomically before starting Ollama. `202` accepts, a repeat of the same job ID and payload returns the existing record, `409` rejects conflicting IDs or a busy/draining worker without starting another run. |
+| Dispatcher to worker, authenticated private HTTPS (v2) | `POST /v1/turns` | One model turn of an Explorer or Coder job, with its own job ID: messages and tool definitions in, one assistant message with optional tool calls and token counts out. Same reservation, replay, and conflict rules as `POST /v1/jobs`. The worker never runs a tool. |
 | Dispatcher to worker, authenticated private HTTPS | `GET /v1/jobs/{job_id}`, `POST /v1/jobs/{job_id}/cancel` | Return job state and a terminal result or safe failure details; report cancellation without implying the worker slot is free. `X-Reviewer-Instance` pins both operations to the expected instance (`409 WORKER_INSTANCE_MISMATCH` otherwise). During reconciliation, `X-Reviewer-Payload` supplies the original payload fingerprint so the worker can verify the match. |
-| Worker to Ollama, loopback | `POST /api/chat` | Send the selected agent's approved instructions and the task to its pinned local model with fixed inference limits. Read Ollama's stream internally, bound output and verify the terminal event. Return only the final answer to the dispatcher. Pass no callable tools. |
+| Worker to Ollama, loopback | `POST /api/chat` | Send the selected agent's approved instructions and the task to its pinned local model with fixed inference limits. Read Ollama's stream internally, bound output and verify the terminal event. Return only the final answer to the dispatcher. Pass no callable tools for a review. An agent turn passes the dispatcher's tool definitions and returns the model's tool calls without running them. |
 
 HTTP errors use a safe JSON error envelope: `400` invalid input, `401` or `403` authentication/permission failure, `404` unknown or expired job, `409` conflict, `429` queue full, and `503` no ready worker. The dispatcher runs when workers are offline and reports unavailability instead of faking a result.
 
@@ -68,7 +71,7 @@ These are the defaults. Operators can override most of them; see [limits](./READ
 | Deadlines | Up to 60 s queued and 180 s for a worker inference attempt, including model load; generation also capped by model profile |
 | Input and output | Up to 8 excerpts; 16 KiB UTF-8 total task and excerpt text plus labels; 8 KiB answer limit |
 
-Start with a benchmarked profile around `num_ctx=8192`, `num_predict=768`, then adjust based on measurements for the chosen model. The byte limit is not a token budget: use a verified model-specific counter or a tested conservative admission bound that leaves room for the template and answer. Reject oversize input rather than letting Ollama silently drop critical context. Surface an output cap as `truncated: true`; an incomplete Ollama stream is a failure, not a truncated success. Hold prompt and result bodies in memory only, purge them on eviction, and do not restore them on restart.
+Start with a benchmarked profile around `num_ctx=8192`, `num_predict=768`, then adjust based on measurements for the chosen model. The byte limit is not a token budget: use a verified model-specific counter or a tested conservative admission bound that leaves room for the template and answer. Reject oversize input rather than letting Ollama silently drop critical context. Surface an output cap as `truncated: true`; an incomplete Ollama stream is a failure, not a truncated success. Hold prompt and result bodies in memory only, purge them on eviction, and do not restore them on restart. The changes of a Coder job are the exception: they stay on the workstation's disk for 7 days, so that they can be reviewed after a restart.
 
 ### Delegation sequence
 

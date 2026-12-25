@@ -5,18 +5,26 @@
 [![Fastify](https://img.shields.io/badge/Fastify-5.12.9-000000?logo=fastify&logoColor=white)](https://fastify.dev/)
 [![MCP](https://img.shields.io/badge/MCP-Server%20SDK-4A5568)](https://modelcontextprotocol.io/)
 
-Local MCP Ollama exposes a fixed `reviewer` agent to MCP-capable IDEs while routing review jobs from a shared dispatcher to an authenticated, loopback-bound Ollama worker on an approved GPU host.
+Local MCP Ollama lets the assistant in your IDE hand work to agents that run on your own GPU host with Ollama:
+
+- **Reviewer** gives advice on text you send.
+- **Explorer** answers questions about a registered project, with file and line references.
+- **Coder** carries out one small change in an isolated copy of a project. You review the diff before anything is applied.
+
+A shared dispatcher on your workstation queues the jobs and sends them to an authenticated worker on the GPU host. Version 2 is not released yet: the [benchmark](documentation/benchmark.md) has what was tested, and the [verification steps](documentation/verification-v2.md) have what is still open.
 
 ## Key Features
 
-- MCP stdio tools for submission, status polling, cancellation, and worker diagnostics
+- Eight MCP stdio tools for submitting work, following jobs, reviewing diffs, and applying them
+- Isolated copies: agents never edit your open files, and only `delegate_apply` changes your project
+- Named commands, such as tests, that run in a Docker container without network access
 - Shared dispatcher for multiple IDE sessions, bounded queueing, idempotency, and job retention
 - Physical-host routing that excludes the configured parent host and never substitutes another model or agent
 - Authenticated private-HTTP or private-HTTPS worker communication
 - Loopback-only Ollama access on the GPU host
 - One active job per physical worker slot with bounded inference and explicit cancellation states
 - Zod-validated configuration and payload limits across adapter, dispatcher, and worker
-- Payload-free diagnostics and in-memory-only prompts and results
+- Payload-free diagnostics. Prompts and answers stay in memory; the diffs of Coder jobs are kept on the workstation for 7 days
 
 ## Architecture
 
@@ -26,27 +34,41 @@ flowchart LR
     IJ["IntelliJ / Copilot"] -->|"MCP stdio"| A2["MCP adapter"]
     A -->|"Bearer-authenticated loopback"| D["Dispatcher"]
     A2 -->|"Bearer-authenticated loopback"| D
-    D -->|"Authenticated private HTTP or HTTPS"| W["Reviewer worker"]
+    D -->|"Authenticated private HTTP or HTTPS"| W["GPU worker"]
+    D -->|"Explorer and Coder tools"| C["Isolated copy of the project"]
+    D -->|"Named commands"| K["Docker container"]
+    K --- C
     W -->|"Loopback"| O["Ollama /api/chat"]
 ```
 
-The adapter is launched by the IDE and exposes four MCP tools. It forwards the fixed `reviewer` agent ID to the dispatcher. The dispatcher maintains the queue and routes only to workers declared in `DISPATCHER_WORKERS`. The worker reserves its single slot, applies `config/agents/reviewer.md`, and calls Ollama over loopback.
+The adapter is launched by the IDE and exposes eight MCP tools. Each submit tool is bound to one agent. The dispatcher maintains the queue and routes only to workers declared in `DISPATCHER_WORKERS`. The worker has one slot and calls Ollama over loopback.
+
+For Explorer and Coder, the dispatcher also runs the agent loop: the worker only generates the next model turn, and the dispatcher carries out the tool calls on the workstation. See the [architecture](documentation/ARCHITECTURE.md#explorer-and-coder).
 
 ```text
 config/
   adapter.env.example       Adapter environment template
   dispatcher.env.example    Dispatcher environment and worker inventory template
   worker.env.example        Worker, Ollama, and TLS environment template
-  agents/reviewer.md        Reviewer system instructions
+  workspaces.example.json   Projects that Explorer and Coder may use
+  agents/                   Instructions for Reviewer, Explorer, and Coder
+.github/agents/
+  lead.agent.md             Lead: tells Copilot when to delegate and to ask before applying
+notebooks/
+  worker-ngrok.ipynb        GPU worker on Kaggle, exposed through ngrok
 documentation/
   README.md                 Detailed deployment and operating guide
   ARCHITECTURE.md           Architecture decisions and topology
   SPECIFICATION.md          Contracts and acceptance requirements
+  plan-v2.md                Plan and status of Explorer and Coder
+  benchmark.md              Measurements and live checks
+  verification-v2.md        Live checks that are still to be run
 scripts/
   model-trial.mjs           Synthetic local Ollama coding-model trial
 src/
   adapter/                  MCP stdio server and dispatcher client
   dispatcher/               HTTP API, queue, scheduler, and worker client
+  agent/                    Agent loop, isolated copies, file tools, diffs, and containers
   worker/                   Authenticated HTTP worker and Ollama runner
   contracts.ts              Shared Zod schemas and job contracts
   config.ts                 Process configuration validation
@@ -57,7 +79,7 @@ test/                       Node test suite
 ## Primitives and Services
 
 - **MCP adapter:** stdio process, started by each IDE
-- **Dispatcher:** one loopback HTTP process on the workstation
+- **Dispatcher:** one loopback HTTP process on the workstation; also runs the agent loop
 - **Worker:** one Fastify process per GPU host
 - **Ollama:** dedicated local instance on each worker host
 
@@ -65,7 +87,9 @@ test/                       Node test suite
 
 - Node.js 22 or newer
 - npm
-- Ollama with a locally installed model
+- Git 2.41 or later
+- Ollama with a locally installed model; Explorer and Coder need one that supports tools
+- Docker with Linux containers, only if Coder should run commands such as tests
 - A private LAN or VPN for dispatcher-to-worker traffic
 - TLS certificate and key for the default worker HTTPS transport
 - OpenSSL on `PATH`, the default Git for Windows OpenSSL location, or `OPENSSL_BIN` for HTTPS integration tests
@@ -83,7 +107,7 @@ npm ci
 npm run build
 ```
 
-### 1. Configure and start the Reviewer worker
+### 1. Configure and start the worker
 
 On the GPU host, keep Ollama on loopback and stop any tunnel exposing Ollama directly. The worker refuses to start if Ollama reports any loaded model.
 
@@ -147,11 +171,24 @@ For VS Code, register a stdio MCP server in user configuration:
 
 For IntelliJ Copilot, configure the same `node --env-file=... dist/adapter/index.js` command and arguments as a stdio MCP server.
 
+### 4. Optional: enable Explorer and Coder
+
+1. Set `WORKER_AGENTS=reviewer,explorer,coder` on the worker, and list the same agents in `agent_ids` of its `DISPATCHER_WORKERS` entry.
+2. Copy `config/workspaces.example.json` to `config/local/workspaces.json`, register your projects, and point `DISPATCHER_WORKSPACES_FILE` in `dispatcher.env` to it. Register only projects whose code may be sent to the GPU host.
+3. Raise the limits for a [cloud or slow GPU host](documentation/README.md#cloud-hosted-or-slow-gpu-host) if needed, then restart the worker and the dispatcher.
+4. Install the [Lead agent](documentation/README.md#lead-instructions-for-both-ides) in your IDE. Without it, the assistant may do the work itself instead of delegating.
+
+The [operating guide](documentation/README.md#workspaces-for-explorer-and-coder) explains workspaces, the container setup, and what to check in a diff.
+
 ## MCP Tools
 
 | Tool | Input | Purpose |
 |---|---|---|
 | `delegate_reviewer` | `request_key`, `task`, optional `context` | Submit or replay an asynchronous review |
+| `delegate_explorer` | As above, plus `workspace` | Ask a question about a registered project |
+| `delegate_coder` | As above, plus `workspace` | Request one small change in an isolated copy |
+| `delegate_changes` | `job_id`, optional `offset` | Read the diff, warnings, and command results of a finished Coder job |
+| `delegate_apply` | `job_id` | **Changes your files:** apply the whole diff or nothing, without committing |
 | `delegate_status` | `job_id`, optional `wait_ms` | Poll or wait briefly for a job state |
 | `delegate_cancel` | `job_id` | Cancel a queued job or request cancellation of a running job |
 | `delegate_workers` | No arguments | Inspect logical worker IDs and readiness |
@@ -212,6 +249,8 @@ curl --fail-with-body \
   'http://127.0.0.1:8765/v1/jobs/JOB_ID?wait_ms=5000'
 ```
 
+A Coder job also has `GET /v1/jobs/JOB_ID/changes` and `POST /v1/jobs/JOB_ID/apply`.
+
 Worker diagnostics:
 
 ```bash
@@ -222,6 +261,8 @@ curl --fail-with-body \
 ```
 
 ## Configuration
+
+These tables list the main settings. The [limits](documentation/README.md#limits) section has all of them, including those for Explorer and Coder.
 
 ### Adapter
 
@@ -242,7 +283,9 @@ curl --fail-with-body \
 | `DISPATCHER_PORT` | No | `8765` | Dispatcher loopback port |
 | `REVIEWER_MODEL_PROFILE` | Yes | `fast` in the example | Pinned Reviewer model profile |
 | `REVIEWER_PARENT_HOST_ID` | Yes | `gpu-a` in the example | Physical parent host to exclude |
-| `DISPATCHER_WORKERS` | Yes | None | JSON array of `{host_id,url,token,agent_id,model_profile}` worker entries |
+| `DISPATCHER_WORKERS` | Yes | None | JSON array of `{host_id,url,token,agent_ids,model_profile}` worker entries |
+| `DISPATCHER_WORKSPACES_FILE` | For Explorer and Coder | None | JSON file with the registered projects |
+| `DISPATCHER_DATA_DIR` | No | `%LOCALAPPDATA%\local-mcp-ollama` on Windows | Absolute path for isolated copies and saved diffs |
 | `DELEGATION_INPUT_BYTES` | No | `16384` | Maximum UTF-8 task and excerpt bytes; must match adapter and worker |
 | `DELEGATION_RUN_TIMEOUT_MS` | No | `180000` | Worker Ollama run deadline; must match worker |
 | `DISPATCHER_WORKER_TIMEOUT_MS` | No | `2000` | Per-worker control request timeout |
@@ -259,6 +302,8 @@ curl --fail-with-body \
 | `REVIEWER_MODEL_PROFILE` | Yes | `fast` in the example | Model profile this worker serves |
 | `REVIEWER_OLLAMA_MODEL` | Yes | None | Locally installed Ollama model name |
 | `REVIEWER_TOKEN` | Yes | None | 32–128 character dispatcher-to-worker bearer token |
+| `WORKER_AGENTS` | No | `reviewer` | Comma-separated agents this worker serves |
+| `REVIEWER_THINK`, `EXPLORER_THINK`, `CODER_THINK` | No | The model's default | `true`, `false`, or a level the model supports |
 | `REVIEWER_TRANSPORT` | No | `https` | `https` or `http` |
 | `REVIEWER_BIND_HOST` | HTTPS: Yes; HTTP: fixed | None | Private worker interface; wildcard addresses are rejected |
 | `REVIEWER_PORT` | No | `9443` | Worker listener port |
@@ -267,8 +312,9 @@ curl --fail-with-body \
 | `REVIEWER_TLS_KEY` | HTTPS only | None | TLS private-key path |
 | `DELEGATION_INPUT_BYTES` | No | `16384` | Maximum UTF-8 task and excerpt bytes; must match adapter and dispatcher |
 | `DELEGATION_RUN_TIMEOUT_MS` | No | `180000` | Ollama run deadline; must match dispatcher |
-| `REVIEWER_CONTEXT_TOKENS` | No | `8192` | Ollama `num_ctx` value |
-| `REVIEWER_OUTPUT_TOKENS` | No | `768` | Ollama `num_predict` value |
+| `REVIEWER_CONTEXT_TOKENS` | No | `8192` | Ollama `num_ctx` value for every agent; use at least `32768` for Explorer and Coder |
+| `REVIEWER_OUTPUT_TOKENS` | No | `768` | Ollama `num_predict` value for a review |
+| `AGENT_OUTPUT_TOKENS` | No | `4096` | Ollama `num_predict` value for one Explorer or Coder turn |
 | `REVIEWER_OUTPUT_BYTES` | No | `8192` | Maximum returned answer bytes |
 
 The worker accepts HTTP only on `127.0.0.1` and no TLS fields. Other worker bind addresses require HTTPS. `NODE_EXTRA_CA_CERTS` may be set before starting the dispatcher when it needs to trust the worker certificate.

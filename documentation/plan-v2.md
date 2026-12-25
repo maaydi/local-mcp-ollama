@@ -1,6 +1,6 @@
 # Implementation plan v2: Local coding agent over MCP
 
-**Date:** 2026-12-25 | **Status:** Proposed | **Builds on:** [v1 plan](./plan.md), [architecture](./ARCHITECTURE.md), [v1 specification](./SPECIFICATION.md)
+**Date:** 2026-12-25 | **Status:** Built; live checks postponed, see the [verification steps](./verification-v2.md) | **Builds on:** [v1 plan](./plan.md), [architecture](./ARCHITECTURE.md), [v1 specification](./SPECIFICATION.md)
 
 ## Summary
 
@@ -107,10 +107,10 @@ sequenceDiagram
 
 This is the biggest risk, so it comes first. Everything after it depends on a model that calls tools reliably and fits host B.
 
-- [ ] T019 Complete the remaining [T017 checks](./README.md#live-release-checklist-t017) on the live hosts. v2 relies on the same queueing, isolation, and recovery.
-- [ ] T020 On B, record the GPU model, VRAM, and Ollama version. Confirm what this Ollama version does when a prompt exceeds `num_ctx`, when a client disconnects during generation, and when a model is unloaded with `keep_alive: 0`. The Ollama documentation does not state the first two. **Partly done (2026-12-25):** the Ollama behavior is [recorded](./benchmark.md#ollama-behavior-t020); GPU placement and what happens to an aborted model load are still open.
+- [ ] T019 Complete the remaining [T017 checks](./README.md#live-release-checklist-t017) on the live hosts. v2 relies on the same queueing, isolation, and recovery. **Partly done (2026-12-25):** the worker now runs on host B, and access control and the shared queue [passed](./benchmark.md#worker-on-host-b-live-checks-t019). The project owner decided to skip the rest: job IDs in the worker's log, reading a job from the other IDE, and going offline and recovering. The [steps](./verification-v2.md#4-rest-of-the-live-checks-t019) are written down in case they are run later.
+- [ ] T020 On B, record the GPU model, VRAM, and Ollama version. Confirm what this Ollama version does when a prompt exceeds `num_ctx`, when a client disconnects during generation, and when a model is unloaded with `keep_alive: 0`. The Ollama documentation does not state the first two. **Partly done (2026-12-25):** the Ollama behavior and [GPU placement](./benchmark.md#coding-agent-trial-t022) are recorded. What happens to an aborted model load is still open; the check is [prepared](./verification-v2.md#2-aborted-model-load-t020).
 - [x] T021 Write `scripts/model-trial.mjs`: a minimal loop against Ollama with ten small synthetic tasks (find a definition, fix a failing test, rename a function). Score valid tool calls, tasks solved, and time per task. It also has an automated test against a fake Ollama.
-- [ ] T022 Run it on B for each candidate at 32k and 64k context, and at a low and a higher thinking level. Record tokens per second and VRAM in `documentation/benchmark.md`. Do the outstanding v1 benchmark (T018) in the same session.
+- [ ] T022 Run it on B for each candidate at 32k and 64k context, and at a low and a higher thinking level. Record tokens per second and VRAM in `documentation/benchmark.md`. Do the outstanding v1 benchmark (T018) in the same session. **Postponed (2026-12-25):** the gate has passed, so this can follow the release. See the steps for [T022](./verification-v2.md#5-model-comparison-t022) and [T018](./verification-v2.md#6-v1-benchmark-t018).
 
 | Candidate (Ollama library, 2026-12-25) | Listed size | Left for context on B |
 |---|---|---|
@@ -125,7 +125,7 @@ node scripts/model-trial.mjs --model qwen3.8:27b --ctx 32768 --think low --out t
 
 Ollama recommends at least 64,000 tokens of context for coding tools, and that needs memory on top of the listed sizes.
 
-**Gate result (2026-12-25): passed** by `muse-glimmer-1.5:30b` at 32k context with low thinking: 10 of 10 tasks and 100% valid calls. See the [benchmark](./benchmark.md). GPU placement still needs an `nvidia-smi` check, and the other runs in T022 are open.
+**Gate result (2026-12-25): passed** by `muse-glimmer-1.5:30b` at 32k context with low thinking: 10 of 10 tasks and 100% valid calls. See the [benchmark](./benchmark.md). `nvidia-smi` later showed the model spread across both cards. The other runs in T022 are open.
 
 **Gate:** continue if one model solves at least 7 of 10 tasks with at least 95% valid tool calls, without CPU offload. These thresholds are a starting proposal. If none passes, build only Explorer or change the hardware or model before going further.
 
@@ -171,11 +171,11 @@ Ollama recommends at least 64,000 tokens of context for coding tools, and that n
 
 - [x] T043 Add tests with a scripted fake model for the full loop, limits, tool budget, cancellation at each stage, conflicts, and dispatcher restart. **Result:** [these tests](../test/agent-loop.test.mjs) run the adapter, dispatcher, and HTTPS workers as separate programs. They found a bug: when two workers started jobs in one workspace at the same moment, a job could fail with `WORKSPACE_UNAVAILABLE`, because both needed git's index lock. The dispatcher now takes one snapshot of a repository at a time. Another program that holds that lock at that moment, such as an IDE, can still cause this error. The restart test stops the dispatcher during a model turn, without a running container; removing a stopped dispatcher's containers has its own test.
 - [x] T044 Add hostile tests: path escapes, links to outside files, a tampered `.git`, commands attempting network or host access, and repository text that tells the model to ignore its instructions. Confirm the logs contain no code or prompts. **Result:** no way out was found. The [full-chain test](../test/agent-loop.test.mjs) assumes the worst case: a scripted model that does everything the text in the project says. The output of all programs, including the IDE adapter, contained no code, prompts, or tokens. [Container tests](../test/agent-container.test.mjs) show that a command cannot reach a server on the workstation that setup can reach, and a [hostile test script](../test/agent-run.test.mjs) could not change the project or fake its exit code. Whether a real model follows such text was not tested. One small leak remains: a command can read the copy's `.git` file, so the model on B can see the project's path on the workstation, which can include a user name.
-- [ ] T045 Run ten real tasks from both IDEs. Record success rate, time, turns, and how many diffs you accepted without changes.
-- [ ] T046 Update the README, architecture, and specification, including setup of Docker images and workspaces.
+- [ ] T045 Run ten real tasks from both IDEs. Record success rate, time, turns, and how many diffs you accepted without changes. **Prepared, not run (2026-12-25):** this repository is the test project, registered as a workspace on the workstation. The [prompts and results table](./verification-v2.md#3-ten-real-tasks-t045) are ready. Its tests have not been run in the container yet.
+- [x] T046 Update the README, architecture, and specification, including setup of Docker images and workspaces. **Result (2026-12-25):** all three cover Explorer and Coder. Images and workspaces are explained in the [operating guide](./README.md#workspaces-for-explorer-and-coder). Update them again if T045 changes the limits or advice.
 - [x] T047 Add the missing Lead agent definition for VS Code and equivalent instructions for IntelliJ: when to delegate, to review the diff, and to ask before applying. **Result (2026-12-25):** both IDEs use one file, `.github/agents/lead.agent.md`, with [setup steps](./README.md#lead-instructions-for-both-ides). It also tells Lead to stop when a job fails, because in the [first live attempt](./benchmark.md#coder-with-commands-first-live-attempt-milestone-c) Copilot wrote the fix itself. In VS Code, Lead [delegated by itself and asked before applying](./benchmark.md#lead-instructions-live-check-in-vs-code-t047), even when told to apply in advance. With the dispatcher stopped, it edited nothing. It also wrongly denied an earlier job, so the instructions now rely on job IDs. With a fixed model, the whole flow up to `delegate_apply` then worked, Lead submitted nothing for a file that does not exist, and it looked up an earlier job before answering about it. After a "no", it changed nothing. In IntelliJ, Lead first read the files itself instead of calling Explorer, so its delegation rule is now stricter. After that, the same checks [passed there too](./benchmark.md#lead-instructions-live-check-in-vs-code-t047). Each check ran once.
 
-**Milestone D:** release v2 when REQ-07 to REQ-14 are demonstrated, not just implemented.
+**Milestone D:** release v2 when REQ-07 to REQ-14 are demonstrated, not just implemented. **Not reached yet:** the [release decision](./verification-v2.md#release-decision-milestone-d) lists what is shown and what is open.
 
 ## Proposed starting limits
 
@@ -225,6 +225,7 @@ config/workspaces.example.json    # real file goes in config/local/
 scripts/model-trial.mjs
 test/agent-*.test.mjs
 documentation/benchmark.md
+documentation/verification-v2.md  # postponed live checks
 ```
 
 ## Requirement mapping

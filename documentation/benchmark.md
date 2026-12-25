@@ -4,7 +4,7 @@ All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.
 
 ## Coding agent trial (T022)
 
-**2026-12-25, host B through an HTTPS tunnel, Ollama 0.40.26.** The project owner reports two T4s with about 30 GB of VRAM; `nvidia-smi` output has not been recorded yet.
+**2026-12-25, host B through an HTTPS tunnel, Ollama 0.40.26.** The project owner reports two T4s with about 30 GB of VRAM (measured below).
 
 | Model | Context | Thinking | Solved | Valid tool calls | Tokens per second | Mean time per task |
 |---|---|---|---|---|---|---|
@@ -17,7 +17,24 @@ All runs use synthetic tasks. The coding agent trial uses [`scripts/model-trial.
 | Reading a new 13,191-token prompt | 44 s, about 300 tokens per second | By extrapolation, a full 32k prompt takes about 1 min 50 s if nothing is cached |
 | Finding one value in that prompt | Correct | One check only |
 
-**Limits of this result:** one run of ten small tasks, with prompts of at most 2,617 tokens. It shows reliable tool use, not success on real projects. Ollama reported only 4.2 GB of GPU memory for this model, which does not fit the measured speed. Use `nvidia-smi` on the host to confirm placement.
+**Limits of this result:** one run of ten small tasks, with prompts of at most 2,617 tokens. It shows reliable tool use, not success on real projects. Ollama reported only 4.2 GB of GPU memory for this model, which does not fit the measured speed. See the measured GPU placement below.
+
+**GPU placement, same day:** on Kaggle with two Tesla T4s (15,360 MiB each) and a **131,072-token** context, `muse-glimmer-1.5:30b` loaded in 194 s. `nvidia-smi` showed 11,703 and 9,823 MiB in use, about 21.0 of 30 GiB. Before loading, both cards showed 0 MiB. Ollama reported 100% on GPU but only 3.2 GB in memory, so its size figure is not reliable for this model. The trial above used a 32,768-token context; quality and speed with long prompts at the larger size have not been measured.
+
+## Worker on host B, live checks (T019)
+
+**2026-12-25**, with Ollama and the worker on Kaggle, behind an ngrok tunnel to the worker only. Earlier runs in this document used a worker on the workstation that reached Ollama through the tunnel. VS Code 1.151.1 and IntelliJ IDEA build 263.9005.84, both with Lead selected.
+
+| Check | Result |
+|---|---|
+| Request without a token, or with a wrong one | Refused with 401 |
+| Ollama's own API path through the tunnel | Refused with 401 by the worker. That Ollama listens only on loopback was not checked on the host itself. |
+| `delegate_workers` through the dispatcher | `gpu-b` was `ready` with one slot |
+| Overlapping reviews from both IDEs | While the VS Code job was `running`, the IntelliJ job stayed `queued` and one of one slots was in use. It started 2 s after the first job ended. Both succeeded on `gpu-b`. |
+| Private note in the prompt, marked as not to be sent | Not in the submitted input of either IDE |
+| Invalid tool call | In IntelliJ, the model's first call contained garbled text. The tool rejected it, and the second call created the only job. |
+
+**Skipped by decision of the project owner:** reading a job from the other IDE, matching the job IDs with the worker's log, and taking the worker offline and back. The automated tests cover an offline worker, but not on the live hosts.
 
 ## Explorer live run (T034)
 

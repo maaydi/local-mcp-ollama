@@ -99,8 +99,8 @@ There is no standalone constitution for this greenfield project. The architectur
 | Automated suite | Pass: 33 tests in six files. The dispatcher tests had stopped running because importing the dispatcher started it; `createDispatcher` now lives in `src/dispatcher/server.ts` and `index.ts` only starts it. |
 | Limits | Input and output sizes, run, queue, request and worker-call timeouts, retention, and the model context are now operator settings in `src/limits.ts`. Defaults are unchanged. See [limits](./README.md#limits). |
 | T017, IDE invocation | Reported working by the operator in both VS Code and IntelliJ. Job IDs and versions are not recorded yet. |
-| T017, remaining checks | **Unverified:** overlapping jobs queueing on B, job correlation and context isolation, raw Ollama isolation, and offline and recovery behavior. |
-| T018, benchmark | **Not run.** The v2 model trial (T022) needs the same measurements, so run both together. |
+| T017, remaining checks | **Partly verified** in [v2 task T019](./benchmark.md#worker-on-host-b-live-checks-t019): overlapping jobs, context isolation, and access through the tunnel. Skipped by the project owner: job correlation in the worker's log, and offline and recovery behavior. The [steps](./verification-v2.md#4-rest-of-the-live-checks-t019) are written down for later. |
+| T018, benchmark | **Not run.** Postponed together with the v2 model trial (T022); see the [steps](./verification-v2.md#6-v1-benchmark-t018). |
 | Lead agent definition | Was missing. Added in v2 task T047 as `.github/agents/lead.agent.md`; see [Lead instructions](./README.md#lead-instructions-for-both-ides). |
 
 ## Project Structure

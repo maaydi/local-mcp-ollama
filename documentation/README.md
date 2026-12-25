@@ -289,3 +289,4 @@ Mark T017 complete only after all four checks pass. The automated fake-Ollama su
 - [MVP specification](./SPECIFICATION.md)
 - [Implementation plan (v1)](./plan.md)
 - [Coding agent plan (v2)](./plan-v2.md)
+- [Verification steps for v2](./verification-v2.md)
